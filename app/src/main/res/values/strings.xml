@@ -1,0 +1,115 @@
+<resources>
+    <string name="app_name">Folio</string>
+    <string name="app_tagline">Offline Document Studio</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_merge">Merge</string>
+    <string name="nav_split">Split</string>
+    <string name="nav_combine">Combine</string>
+
+    <!-- Home & Quick Actions -->
+    <string name="action_merge">Merge PDFs</string>
+    <string name="action_merge_sub">Join multiple files</string>
+    <string name="action_split">Split PDF</string>
+    <string name="action_split_sub">Extract page ranges</string>
+    <string name="action_organize">Organize</string>
+    <string name="action_organize_sub">Reorder &amp; rotate</string>
+    <string name="action_crop">Crop Pages</string>
+    <string name="action_crop_sub">Trim margins cleanly</string>
+    <string name="action_combine">Combine to PDF</string>
+    <string name="action_combine_sub">Images &amp; PDFs</string>
+    <string name="action_open_docx">Open DOCX</string>
+    <string name="action_open_docx_sub">Read &amp; export PDF</string>
+    <string name="section_quick_tools">Studio Tools</string>
+    <string name="section_recent_files">Recent Documents</string>
+    <string name="filter_all">All</string>
+    <string name="filter_pdf">PDF</string>
+    <string name="filter_docx">DOCX</string>
+    <string name="empty_recent_title">No documents yet</string>
+    <string name="empty_recent_body">Open a PDF or DOCX from your device using the menu button below.</string>
+
+    <!-- FAB Menu -->
+    <string name="fab_open_menu">Open file menu</string>
+    <string name="fab_open_pdf">Open PDF</string>
+    <string name="fab_open_docx">Open DOCX</string>
+    <string name="fab_combine_images">Combine Images &amp; PDFs</string>
+
+    <!-- Document Actions & Dialogs -->
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_toggle_dark_reading">Toggle dark reading mode</string>
+    <string name="cd_edit_mode">Toggle annotate mode</string>
+    <string name="cd_organize_pages">Organize pages</string>
+    <string name="cd_crop_pages">Crop pages</string>
+    <string name="cd_undo">Undo</string>
+    <string name="cd_redo">Redo</string>
+    <string name="action_save">Save</string>
+    <string name="action_save_options">More save options</string>
+    <string name="action_save_to_device">Save to Device…</string>
+    <string name="action_save_as_copy">Save as Copy</string>
+    <string name="action_export_pdf">Export PDF</string>
+    <string name="action_reset">Reset</string>
+    <string name="tool_ink">Ink</string>
+    <string name="tool_highlight">Highlight</string>
+    <string name="tool_text">Text</string>
+
+    <!-- Unsaved changes dialog -->
+    <string name="dialog_unsaved_title">Unsaved changes</string>
+    <string name="dialog_unsaved_body">You have unsaved edits in this document. What would you like to do before leaving?</string>
+    <string name="dialog_discard">Discard</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="dialog_save_exit">Save &amp; Exit</string>
+
+    <!-- Add Text Note Dialog -->
+    <string name="dialog_add_text_title">Add Text Note</string>
+    <string name="dialog_add_text_hint">Enter note text…</string>
+    <string name="dialog_add_text_confirm">Place Note</string>
+
+    <!-- Organizer -->
+    <string name="organizer_title">Organize Pages</string>
+    <string name="organizer_hint">Long-press and drag any page to reorder</string>
+    <string name="action_rotate_ccw">Rotate Left</string>
+    <string name="action_rotate_cw">Rotate Right</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_extract">Extract</string>
+
+    <!-- Crop -->
+    <string name="crop_title">Crop Pages</string>
+    <string name="crop_preset_auto">Auto-trim</string>
+    <string name="crop_preset_full">Full Page</string>
+    <string name="crop_preset_trim6">Trim 6%</string>
+    <string name="crop_preset_4_3">4:3</string>
+    <string name="crop_preset_16_9">16:9</string>
+    <string name="crop_scope_current">Current Page</string>
+    <string name="crop_scope_all">All Pages</string>
+    <string name="crop_scope_odd">Odd Pages</string>
+    <string name="crop_scope_even">Even Pages</string>
+
+    <!-- Merge / Split / Combine -->
+    <string name="merge_title">Merge PDFs</string>
+    <string name="merge_add_files">Add PDFs</string>
+    <string name="merge_action">Merge into PDF</string>
+    <string name="split_title">Split PDF</string>
+    <string name="split_pick_pdf">Choose PDF</string>
+    <string name="split_action">Split PDF</string>
+    <string name="combine_title">Combine to PDF</string>
+    <string name="combine_add_images">Add Images</string>
+    <string name="combine_add_pdfs">Add PDFs</string>
+    <string name="combine_action">Create Combined PDF</string>
+
+    <!-- DOCX -->
+    <string name="docx_export_success">Exported PDF successfully</string>
+
+    <!-- Appearance Settings -->
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="cd_open_appearance_settings">Appearance &amp; theme settings</string>
+    <string name="settings_theme_mode">Theme Mode</string>
+    <string name="settings_pure_black_title">Pure Black (AMOLED)</string>
+    <string name="settings_pure_black_desc_active">True #000000 canvas with subtle dark cards</string>
+    <string name="settings_pure_black_desc_inactive">Switch to Dark or System dark mode to enable</string>
+    <string name="settings_dynamic_color_title">Dynamic Color (Material You)</string>
+    <string name="settings_dynamic_color_desc">Match your device wallpaper palette automatically</string>
+    <string name="settings_dynamic_color_unavailable">System Dynamic Color requires Android 12+</string>
+    <string name="settings_color_palettes">Expressive Palettes</string>
+</resources>
