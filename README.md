@@ -98,12 +98,18 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 ## Screenshots
 
-<!-- Add your app screenshots to a `screenshots/` folder in your repo and uncomment below -->
-
-| Home | Books Sanctuary | PDF Tools |
-| :---: | :---: | :---: | :---: |
-| ![Home](screenshots/home.png) | ![Books](screenshots/books.png) | ![Tools](screenshots/tools.png) |
-
+<table align="center">
+  <tr>
+    <th align="center">Home</th>
+    <th align="center">Books Sanctuary</th>
+    <th align="center">PDF Tools</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="screenshots/home.png" alt="Home" width="220" /></td>
+    <td align="center"><img src="screenshots/books.png" alt="Books Sanctuary" width="220" /></td>
+    <td align="center"><img src="screenshots/tools.png" alt="PDF Tools" width="220" /></td>
+  </tr>
+</table>
 
 ---
 
