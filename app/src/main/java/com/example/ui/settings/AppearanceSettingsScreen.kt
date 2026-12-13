@@ -73,6 +73,7 @@ import com.example.R
 import com.example.domain.model.AppColorPalette
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.ThemeSettings
+import com.example.ui.components.LeafpressLogoMark
 import com.example.ui.theme.previewColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -136,6 +137,35 @@ fun AppearanceSettingsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
+                // Subtle Leafpress Brand & About Header
+                item(key = "leafpress_brand_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("settings_leafpress_brand_header"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        LeafpressLogoMark(
+                            size = 48.dp,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${stringResource(R.string.app_tagline)} • 100% Local",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 // Live Theme Preview Banner
                 item(key = "live_preview") {
                     ThemeLivePreviewCard(

@@ -70,7 +70,7 @@ class DocumentRepository(
                     lastOpenedMillis = now,
                     lastPageIndex = 0,
                     scrollFraction = 0f,
-                    author = meta.author ?: "Folio Editorial Press",
+                    author = meta.author ?: "Leafpress Editions",
                     coverImagePath = meta.coverImagePath,
                     lastChapterTitle = if (meta.coverImagePath != null) "Cover" else "Chapter 1: Quiet Typography",
                     isFavorite = true,
@@ -93,7 +93,7 @@ class DocumentRepository(
                     sizeBytes = demos.samplePdf.length(),
                     lastOpenedMillis = now - 1000L,
                     lastPageIndex = 0,
-                    author = "Folio Studio",
+                    author = "Leafpress Studio",
                     isDemo = true
                 ).toEntity()
             )

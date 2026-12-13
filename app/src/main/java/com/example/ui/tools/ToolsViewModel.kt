@@ -35,7 +35,7 @@ data class ToolsUiState(
     // Combine state
     val combineQueue: List<CombineSourceItem> = emptyList(),
     val combinePageSize: CombinePageSize = CombinePageSize.A4,
-    val combineOutputName: String = "Combined_Folio.pdf",
+    val combineOutputName: String = "Combined_Leafpress.pdf",
     val combineResult: RecentDocument? = null,
 
     val isProcessing: Boolean = false,

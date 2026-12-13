@@ -440,7 +440,7 @@ class PdfManipulationEngine(private val context: Context) {
                 merger.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
             }
 
-            val safeName = ensurePdfExtension(outputName.ifBlank { "Merged_Folio" })
+            val safeName = ensurePdfExtension(outputName.ifBlank { "Merged_Leafpress" })
             val targetUriStr = destinationSafUri?.toString()
                 ?: Uri.fromFile(File(exportsDir(), safeName)).toString()
             writeTempFileToTarget(tempFile, targetUriStr, safeName)
@@ -572,7 +572,7 @@ class PdfManipulationEngine(private val context: Context) {
                 targetDoc.save(tempFile)
             }
 
-            val safeName = ensurePdfExtension(outputName.ifBlank { "Combined_Folio" })
+            val safeName = ensurePdfExtension(outputName.ifBlank { "Combined_Leafpress" })
             val targetUriStr = destinationSafUri?.toString()
                 ?: Uri.fromFile(File(exportsDir(), safeName)).toString()
             writeTempFileToTarget(tempFile, targetUriStr, safeName)

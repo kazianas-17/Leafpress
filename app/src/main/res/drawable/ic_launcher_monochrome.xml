@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Single-color Material You monochrome silhouette strictly inside the 66dp safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.88"
+        android:scaleY="0.88">
+
+        <!-- Open book left page -->
+        <path
+            android:fillColor="#000000"
+            android:pathData="M52.4,78.4 C44.6,74.2 35.4,73.8 27.0,76.4 L27.0,58.0 C35.4,55.4 44.6,56.4 52.4,61.6 Z" />
+
+        <!-- Open book right page -->
+        <path
+            android:fillColor="#000000"
+            android:pathData="M55.6,78.4 C63.4,74.2 72.6,73.8 81.0,76.4 L81.0,58.0 C72.6,55.4 63.4,56.4 55.6,61.6 Z" />
+
+        <!-- Botanical leaf silhouette with crisp central vein cutout (evenOdd) -->
+        <path
+            android:fillColor="#000000"
+            android:fillType="evenOdd"
+            android:pathData="M53.2,63.2 C38.8,55.0 37.8,36.8 61.6,26.8 C70.8,41.6 67.2,56.6 54.8,63.2 Z M53.3,61.4 C53.0,50.4 55.2,40.2 59.4,31.2 L61.2,32.0 C57.2,40.6 55.0,50.6 55.2,61.4 Z" />
+    </group>
+</vector>

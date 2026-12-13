@@ -247,7 +247,7 @@ private fun QuickPreviewScreen(
                                 onDismissRequest = { menuExpanded = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.quick_preview_open_in_folio)) },
+                                    text = { Text(stringResource(R.string.quick_preview_open_in_leafpress)) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -255,7 +255,7 @@ private fun QuickPreviewScreen(
                                         )
                                     },
                                     enabled = !isImportingToFolio,
-                                    modifier = Modifier.testTag("quick_preview_open_in_folio"),
+                                    modifier = Modifier.testTag("quick_preview_open_in_leafpress"),
                                     onClick = {
                                         menuExpanded = false
                                         isImportingToFolio = true
@@ -270,7 +270,7 @@ private fun QuickPreviewScreen(
                                             } catch (e: Exception) {
                                                 isImportingToFolio = false
                                                 snackbarHostState.showSnackbar(
-                                                    "Could not import into Folio: ${e.message ?: "Error"}"
+                                                    "Could not import into Leafpress: ${e.message ?: "Error"}"
                                                 )
                                             }
                                         }

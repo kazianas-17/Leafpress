@@ -27,10 +27,10 @@ class DemoDocumentGenerator(private val context: Context) {
 
     suspend fun ensureDemoDocuments(): DemoFiles = withContext(Dispatchers.IO) {
         val dir = File(context.filesDir, "folio_demos").apply { mkdirs() }
-        val pdfFile = File(dir, "Folio_Studio_Guide.pdf")
+        val pdfFile = File(dir, "Leafpress_Studio_Guide.pdf")
         val docxFile = File(dir, "Project_Brief_Sample.docx")
         val epubFile = File(dir, "The_Craft_of_Offline_Reading.epub")
-        val mdFile = File(dir, "Folio_Reader_Notes.md")
+        val mdFile = File(dir, "Leafpress_Reader_Notes.md")
 
         if (!pdfFile.exists() || pdfFile.length() == 0L) {
             generateSamplePdf(pdfFile)
@@ -102,7 +102,7 @@ class DemoDocumentGenerator(private val context: Context) {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             letterSpacing = 0.14f
         }
-        canvas.drawText("FOLIO OFFLINE DOCUMENT STUDIO", 48f, 82f, kicker)
+        canvas.drawText("LEAFPRESS OFFLINE DOCUMENT STUDIO", 48f, 82f, kicker)
 
         val heroTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -125,7 +125,7 @@ class DemoDocumentGenerator(private val context: Context) {
 
         canvas.drawText("Built for 100% Local Processing", 48f, 290f, heading)
         val introLines = listOf(
-            "Every tool inside Folio runs directly on your device with zero cloud",
+            "Every tool inside Leafpress runs directly on your device with zero cloud",
             "uploads, zero accounts, and instant response. Use this 4-page sample",
             "document to test annotations, cropping, page reordering, and splitting."
         )
@@ -353,7 +353,7 @@ class DemoDocumentGenerator(private val context: Context) {
             strokeWidth = 1f
         }
         canvas.drawLine(48f, h - 54f, w - 48f, h - 54f, linePaint)
-        canvas.drawText("FOLIO OFFLINE STUDIO", 48f, h - 32f, footerPaint)
+        canvas.drawText("LEAFPRESS OFFLINE STUDIO", 48f, h - 32f, footerPaint)
         canvas.drawText("PAGE $pageNum / $total", w - 128f, h - 32f, footerPaint)
     }
 
@@ -407,7 +407,7 @@ class DemoDocumentGenerator(private val context: Context) {
                   <w:r><w:t>Q4 Architecture &amp; Field Brief</w:t></w:r>
                 </w:p>
                 <w:p>
-                  <w:r><w:rPr><w:i/></w:rPr><w:t>Prepared for offline review inside Folio DOCX Reader. Tap Export PDF in the top bar at any time to convert this document into a portable PDF.</w:t></w:r>
+                  <w:r><w:rPr><w:i/></w:rPr><w:t>Prepared for offline review inside Leafpress DOCX Reader. Tap Export PDF in the top bar at any time to convert this document into a portable PDF.</w:t></w:r>
                 </w:p>
                 <w:p>
                   <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
@@ -462,7 +462,7 @@ class DemoDocumentGenerator(private val context: Context) {
                   <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
                   <w:r><w:t>Tap </w:t></w:r>
                   <w:r><w:rPr><w:b/></w:rPr><w:t>Export PDF</w:t></w:r>
-                  <w:r><w:t> to generate a standalone PDF and open it immediately in Folio.</w:t></w:r>
+                  <w:r><w:t> to generate a standalone PDF and open it immediately in Leafpress.</w:t></w:r>
                 </w:p>
               </w:body>
             </w:document>
@@ -500,9 +500,9 @@ class DemoDocumentGenerator(private val context: Context) {
             <?xml version="1.0" encoding="UTF-8"?>
             <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
               <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                <dc:identifier id="bookid">urn:uuid:folio-offline-reading-001</dc:identifier>
+                <dc:identifier id="bookid">urn:uuid:leafpress-offline-reading-001</dc:identifier>
                 <dc:title>The Craft of Offline Reading</dc:title>
-                <dc:creator>Folio Editorial Press</dc:creator>
+                <dc:creator>Leafpress Editions</dc:creator>
                 <dc:language>en</dc:language>
                 <meta name="cover" content="cover-image"/>
               </metadata>
@@ -542,7 +542,7 @@ class DemoDocumentGenerator(private val context: Context) {
         val tocNcx = """
             <?xml version="1.0" encoding="UTF-8"?>
             <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
-              <head><meta name="dtb:uid" content="urn:uuid:folio-offline-reading-001"/></head>
+              <head><meta name="dtb:uid" content="urn:uuid:leafpress-offline-reading-001"/></head>
               <docTitle><text>The Craft of Offline Reading</text></docTitle>
               <navMap>
                 <navPoint id="np-1" playOrder="1">
@@ -569,7 +569,7 @@ class DemoDocumentGenerator(private val context: Context) {
                 <h1>Chapter 1: Quiet Typography</h1>
                 <p>Good digital reading begins when the interface steps aside. When margins breathe, line spacing stays unhurried, and the page surface matches the ambient light around you, long-form reading stops feeling like staring at software.</p>
                 <blockquote>“Typography is what language looks like when it is allowed to settle onto paper without interruption.”</blockquote>
-                <p>Inside Folio’s Reading Sanctuary, every chapter is parsed directly on your device—no cloud sync, no network calls, and zero distractions from utility toolbars. Tap anywhere on the page to reveal or tuck away the top bar, or open the Contents drawer to move smoothly across chapters.</p>
+                <p>Inside Leafpress’s Reading Sanctuary, every chapter is parsed directly on your device—no cloud sync, no network calls, and zero distractions from utility toolbars. Tap anywhere on the page to reveal or tuck away the top bar, or open the Contents drawer to move smoothly across chapters.</p>
                 <h2>Finding Your Comfortable Measure</h2>
                 <p>Open the <strong>Reading Comfort</strong> sheet from the top bar to tune font size, line height, and Serif or Sans-Serif letterforms. Whether you read on a compact handheld phone or an unfolded tablet, your settings are saved locally for your next session.</p>
               </body>
@@ -635,32 +635,32 @@ class DemoDocumentGenerator(private val context: Context) {
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
 
-            // Deep Forest Teal cloth-bound editorial cover palette
-            canvas.drawColor(Color.parseColor("#183A37"))
-            val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F2725") }
-            val spineGroove = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#25534F") }
+            // Deep botanical forest cloth-bound editorial cover palette
+            canvas.drawColor(Color.parseColor("#123728"))
+            val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0B2219") }
+            val spineGroove = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1D523C") }
             val goldLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#DFBC78")
                 style = Paint.Style.STROKE
                 strokeWidth = 4f
             }
-            val coralBand = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C86040") }
+            val leafAccentBand = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#4CAF7D") }
 
             canvas.drawRect(0f, 0f, 48f, h.toFloat(), spinePaint)
             canvas.drawRect(48f, 0f, 52f, h.toFloat(), spineGroove)
             canvas.drawRoundRect(RectF(80f, 64f, w - 52f, h - 64f), 22f, 22f, goldLine)
-            canvas.drawRect(116f, 480f, 300f, 494f, coralBand)
+            canvas.drawRect(116f, 480f, 300f, 494f, leafAccentBand)
 
             val kicker = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#DFBC78")
+                color = Color.parseColor("#A5E6BA")
                 textSize = 28f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 letterSpacing = 0.16f
             }
-            canvas.drawText("FOLIO PRESS", 116f, 178f, kicker)
+            canvas.drawText("LEAFPRESS EDITIONS", 116f, 178f, kicker)
 
             val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#F8F4EB")
+                color = Color.parseColor("#F5EFE2")
                 textSize = 74f
                 typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             }
@@ -669,7 +669,7 @@ class DemoDocumentGenerator(private val context: Context) {
             canvas.drawText("Reading", 116f, 452f, titlePaint)
 
             val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#B6D1CC")
+                color = Color.parseColor("#C7E0D2")
                 textSize = 28f
                 typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
             }
@@ -681,7 +681,7 @@ class DemoDocumentGenerator(private val context: Context) {
                 textSize = 32f
                 typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
             }
-            canvas.drawText("Folio Editorial Press", 116f, h - 130f, authorPaint)
+            canvas.drawText("Leafpress Editions", 116f, h - 130f, authorPaint)
 
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
@@ -692,9 +692,9 @@ class DemoDocumentGenerator(private val context: Context) {
 
     internal fun generateSampleMarkdown(outputFile: File) {
         val md = """
-            # Folio Multi-Format Reader Notes
+            # Leafpress Multi-Format Reader Notes
 
-            Welcome to **Folio's** pure-Kotlin offline Markdown reader. Every element below—from *italic emphasis* and ~~strikethrough~~ to tables and fenced code—renders with your active Material 3 palette.
+            Welcome to **Leafpress's** pure-Kotlin offline Markdown reader. Every element below—from *italic emphasis* and ~~strikethrough~~ to tables and fenced code—renders with your active Material 3 palette.
 
             ---
 
@@ -702,7 +702,7 @@ class DemoDocumentGenerator(private val context: Context) {
 
             | Format | Reader Mode | Highlights |
             | --- | --- | --- |
-            | **PDF** | Studio & Book Sanctuary | High-DPI viewport tiles, ink & notes |
+            | **PDF** | Studio & Book Sanctuary | High-DPI crisp zoom, ink & notes |
             | **EPUB** | Distraction-Free Book Reader | TOC drawer, 4 paper themes, Serif/Sans |
             | **DOCX** | Native XML Reader | Tables, headings, one-tap PDF export |
             | **Markdown** | Styled Offline Renderer | Fenced code, quotes, pipe tables |
@@ -713,7 +713,7 @@ class DemoDocumentGenerator(private val context: Context) {
             ### Code Block Example
 
             ```kotlin
-            val reader = FolioReader(
+            val reader = LeafpressReader(
                 offlineOnly = true,
                 paperTheme = ReaderPaperTheme.SEPIA
             )

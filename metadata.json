@@ -1,6 +1,6 @@
 {
-  "name": "Folio",
-  "description": "Fast, 100% offline PDF and DOCX reader, annotator, page organizer, cropper, and document studio built with Material 3 Expressive.",
+  "name": "Leafpress",
+  "description": "Fast, 100% offline PDF, EPUB, DOCX, Markdown, HTML, and TXT reader, annotator, page organizer, cropper, and document studio built with Material 3 Expressive.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

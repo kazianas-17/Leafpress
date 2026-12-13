@@ -256,7 +256,7 @@ fun DocxViewerScreen(
                             onClick = {
                                 val wv = webViewRef ?: return@IconButton
                                 val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
-                                val jobName = uiState.displayName.substringBeforeLast('.') + "_Folio"
+                                val jobName = uiState.displayName.substringBeforeLast('.') + "_Leafpress"
                                 val adapter = wv.createPrintDocumentAdapter(jobName)
                                 printManager?.print(jobName, adapter, PrintAttributes.Builder().build())
                             },

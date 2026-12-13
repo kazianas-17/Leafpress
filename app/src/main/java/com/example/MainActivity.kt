@@ -9,12 +9,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.data.FolioContainer
 import com.example.domain.model.DocumentType
 import com.example.ui.navigation.FolioApp
 import com.example.ui.navigation.IncomingDocumentLaunch
 import com.example.ui.theme.FolioTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
 
@@ -22,11 +27,29 @@ class MainActivity : ComponentActivity() {
     private var incomingUri by mutableStateOf<Uri?>(null)
     private var incomingLaunch by mutableStateOf<IncomingDocumentLaunch?>(null)
 
+    @Volatile
+    private var isInitialThemeAndDataLoaded: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
         container = FolioContainer(applicationContext)
         handleIncomingIntent(intent)
+
+        // Hold splash briefly until saved theme and initial library data are ready so the first
+        // Compose frame draws immediately in the user's chosen theme with zero white flash.
+        splashScreen.setKeepOnScreenCondition { !isInitialThemeAndDataLoaded }
+
+        lifecycleScope.launch {
+            withTimeoutOrNull(400L) {
+                container.themePreferencesRepository.settings.first()
+                container.documentRepository.initializeDemoDocumentsIfNeeded()
+                container.documentRepository.recentDocuments.first()
+            }
+            isInitialThemeAndDataLoaded = true
+        }
 
         setContent {
             val themeSettings by container.themePreferencesRepository.settings.collectAsStateWithLifecycle()
@@ -71,9 +94,9 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val EXTRA_OPEN_DOC_URI = "com.example.folio.EXTRA_OPEN_DOC_URI"
-        const val EXTRA_OPEN_DOC_NAME = "com.example.folio.EXTRA_OPEN_DOC_NAME"
-        const val EXTRA_OPEN_DOC_TYPE = "com.example.folio.EXTRA_OPEN_DOC_TYPE"
-        const val EXTRA_OPEN_DOC_PAGE = "com.example.folio.EXTRA_OPEN_DOC_PAGE"
+        const val EXTRA_OPEN_DOC_URI = "com.leafpress.app.EXTRA_OPEN_DOC_URI"
+        const val EXTRA_OPEN_DOC_NAME = "com.leafpress.app.EXTRA_OPEN_DOC_NAME"
+        const val EXTRA_OPEN_DOC_TYPE = "com.leafpress.app.EXTRA_OPEN_DOC_TYPE"
+        const val EXTRA_OPEN_DOC_PAGE = "com.leafpress.app.EXTRA_OPEN_DOC_PAGE"
     }
 }

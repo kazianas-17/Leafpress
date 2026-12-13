@@ -34,7 +34,7 @@ class MultiFormatReadersTest {
         val parsed = parser.parseBook(sampleEpub.absolutePath)
 
         assertEquals("The Craft of Offline Reading", parsed.title)
-        assertEquals("Folio Editorial Press", parsed.author)
+        assertEquals("Leafpress Editions", parsed.author)
         assertTrue("Book with cover should have Cover section at index 0", parsed.hasCoverSection)
         assertEquals(3, parsed.contentChapterCount)
         assertEquals(4, parsed.chapters.size)

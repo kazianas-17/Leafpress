@@ -3,6 +3,10 @@ package com.example.ui.home
 import android.graphics.Bitmap
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -75,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -118,10 +123,30 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var hasEntered by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { hasEntered = true }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    val entryAlpha by animateFloatAsState(
+        targetValue = if (hasEntered) 1f else 0f,
+        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+        label = "home_entry_alpha"
+    )
+    val entryTranslationY by animateDpAsState(
+        targetValue = if (hasEntered) 0.dp else 12.dp,
+        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+        label = "home_entry_slide"
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = entryAlpha
+                translationY = entryTranslationY.toPx()
+            }
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clean M3 Expressive Header: Folio headlineMedium + Search + Appearance Settings
+            // Clean M3 Expressive Header: Leafpress headlineMedium + Search + Appearance Settings
             TopAppBar(
                 title = {
                     Text(

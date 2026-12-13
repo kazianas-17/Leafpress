@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Folio</string>
+    <string name="app_name">Leafpress</string>
     <string name="app_tagline">Offline Document Studio</string>
 
     <!-- Navigation -->
@@ -58,7 +58,7 @@
     <string name="tool_text">Text</string>
 
     <!-- Quick Preview -->
-    <string name="quick_preview_open_in_folio">Open in Folio</string>
+    <string name="quick_preview_open_in_leafpress">Open in Leafpress</string>
     <string name="quick_preview_share">Share</string>
 
     <!-- Unsaved changes dialog -->
