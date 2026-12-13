@@ -27,6 +27,15 @@ data class PdfPageMetadata(
         get() = if (heightPoints > 0) widthPoints.toFloat() / heightPoints.toFloat() else 0.707f
 }
 
+data class PdfHighDpiTile(
+    val pageIndex: Int,
+    val bitmap: Bitmap,
+    val regionLeft: Float,
+    val regionTop: Float,
+    val regionRight: Float,
+    val regionBottom: Float
+)
+
 /**
  * Offline PDF rendering engine backed by Android native PdfRenderer and a bounded LruCache
  * keyed strictly by "docKey_docVersion_pageIndex_scaleBucket".
@@ -135,6 +144,77 @@ class PdfRenderEngine(private val context: Context) {
 
                         bitmapCache.put(cacheKey, bitmap)
                         bitmap
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Renders a razor-sharp viewport-sized high-DPI tile for a zoomed PDF page region using
+     * PdfRenderer.Page.render(bitmap, null, transformMatrix, RENDER_MODE_FOR_DISPLAY).
+     * Capped at max 2400px on the longest edge to prevent OutOfMemoryError.
+     */
+    suspend fun renderZoomedTile(
+        uriString: String,
+        pageIndex: Int,
+        regionLeft: Float,
+        regionTop: Float,
+        regionRight: Float,
+        regionBottom: Float,
+        targetWidthPx: Int,
+        targetHeightPx: Int
+    ): PdfHighDpiTile? = withContext(Dispatchers.IO) {
+        val left = regionLeft.coerceIn(0f, 0.95f)
+        val top = regionTop.coerceIn(0f, 0.95f)
+        val right = regionRight.coerceIn(left + 0.04f, 1f)
+        val bottom = regionBottom.coerceIn(top + 0.04f, 1f)
+
+        val maxEdge = 2400f
+        var outW = targetWidthPx.coerceAtLeast(64).toFloat()
+        var outH = targetHeightPx.coerceAtLeast(64).toFloat()
+        val longest = max(outW, outH)
+        if (longest > maxEdge) {
+            val downscale = maxEdge / longest
+            outW *= downscale
+            outH *= downscale
+        }
+        val bmpW = outW.roundToInt().coerceIn(64, 2400)
+        val bmpH = outH.roundToInt().coerceIn(64, 2400)
+
+        renderMutex.withLock {
+            openParcelFileDescriptor(uriString)?.use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    if (pageIndex < 0 || pageIndex >= renderer.pageCount) return@withLock null
+                    renderer.openPage(pageIndex).use { page ->
+                        val spanX = (right - left).coerceAtLeast(0.04f)
+                        val spanY = (bottom - top).coerceAtLeast(0.04f)
+                        val fullScaledW = bmpW.toFloat() / spanX
+                        val fullScaledH = bmpH.toFloat() / spanY
+
+                        val sx = fullScaledW / page.width.coerceAtLeast(1).toFloat()
+                        val sy = fullScaledH / page.height.coerceAtLeast(1).toFloat()
+                        val tx = -left * fullScaledW
+                        val ty = -top * fullScaledH
+
+                        val matrix = android.graphics.Matrix().apply {
+                            setScale(sx, sy)
+                            postTranslate(tx, ty)
+                        }
+
+                        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bitmap)
+                        canvas.drawColor(Color.WHITE)
+                        page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                        PdfHighDpiTile(
+                            pageIndex = pageIndex,
+                            bitmap = bitmap,
+                            regionLeft = left,
+                            regionTop = top,
+                            regionRight = right,
+                            regionBottom = bottom
+                        )
                     }
                 }
             }

@@ -1,15 +1,17 @@
 package com.example.ui.home
 
+import android.graphics.Bitmap
 import android.text.format.Formatter
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,11 +20,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Close
@@ -33,27 +37,33 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,13 +73,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -79,16 +88,22 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.pdf.PdfRenderEngine
 import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import com.example.domain.model.RecentFilter
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HomeScreen(
     uiState: HomeUiState,
+    renderEngine: PdfRenderEngine,
     onSelectFilter: (RecentFilter) -> Unit,
+    onToggleSearch: (Boolean) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
     onOpenDocument: (RecentDocument) -> Unit,
     onRemoveRecent: (String) -> Unit,
     onNavigateMerge: () -> Unit,
@@ -98,6 +113,7 @@ fun HomeScreen(
     onQuickCrop: () -> Unit,
     onPickPdf: () -> Unit,
     onPickDocx: () -> Unit,
+    onPickMultiFormat: () -> Unit = onPickDocx,
     onOpenAppearanceSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -105,14 +121,24 @@ fun HomeScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
+            // Clean M3 Expressive Header: Folio headlineMedium + Search + Appearance Settings
             TopAppBar(
                 title = {
                     Text(
                         text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineSmall
+                        style = MaterialTheme.typography.headlineMedium
                     )
                 },
                 actions = {
+                    IconButton(
+                        onClick = { onToggleSearch(!uiState.isSearchActive) },
+                        modifier = Modifier.testTag("home_search_button")
+                    ) {
+                        Icon(
+                            imageVector = if (uiState.isSearchActive) Icons.Filled.Close else Icons.Rounded.Search,
+                            contentDescription = "Search documents"
+                        )
+                    }
                     FilledTonalIconButton(
                         onClick = onOpenAppearanceSettings,
                         modifier = Modifier
@@ -128,150 +154,144 @@ fun HomeScreen(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
-                windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
+                windowInsets = WindowInsets(0, 0, 0, 0)
             )
+
+            // Expandable inline search field
+            AnimatedVisibility(visible = uiState.isSearchActive) {
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text("Search recent documents…") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("home_search_input")
+                )
+            }
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .align(Alignment.CenterHorizontally)
                     .widthIn(max = 760.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-            // Editorial Hero Banner
-            item(key = "hero_banner") {
-                EditorialHeroCard(documentCount = uiState.allDocumentCount)
-            }
-
-            // Studio Tools Bento Grid Header
-            item(key = "tools_header") {
-                Text(
-                    text = stringResource(R.string.section_quick_tools),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            // Expressive Bento Grid (3 asymmetric rows of 2 cards)
-            item(key = "bento_grid") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        BentoToolCard(
-                            title = stringResource(R.string.action_merge),
-                            subtitle = stringResource(R.string.action_merge_sub),
-                            icon = Icons.Filled.MergeType,
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            onClick = onNavigateMerge,
-                            modifier = Modifier
-                                .weight(1.15f)
-                                .testTag("bento_merge_card")
-                        )
-                        BentoToolCard(
-                            title = stringResource(R.string.action_split),
-                            subtitle = stringResource(R.string.action_split_sub),
-                            icon = Icons.AutoMirrored.Filled.CallSplit,
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            onClick = onNavigateSplit,
-                            modifier = Modifier
-                                .weight(0.85f)
-                                .testTag("bento_split_card")
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        BentoToolCard(
-                            title = stringResource(R.string.action_organize),
-                            subtitle = stringResource(R.string.action_organize_sub),
-                            icon = Icons.Filled.GridView,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            onClick = onQuickOrganize,
-                            modifier = Modifier
-                                .weight(0.9f)
-                                .testTag("bento_organize_card")
-                        )
-                        BentoToolCard(
-                            title = stringResource(R.string.action_crop),
-                            subtitle = stringResource(R.string.action_crop_sub),
-                            icon = Icons.Filled.Crop,
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            onClick = onQuickCrop,
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .testTag("bento_crop_card")
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        BentoToolCard(
-                            title = stringResource(R.string.action_combine),
-                            subtitle = stringResource(R.string.action_combine_sub),
-                            icon = Icons.Filled.Collections,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            onClick = onNavigateCombine,
-                            modifier = Modifier
-                                .weight(1.05f)
-                                .testTag("bento_combine_card")
-                        )
-                        BentoToolCard(
-                            title = stringResource(R.string.action_open_docx),
-                            subtitle = stringResource(R.string.action_open_docx_sub),
-                            icon = Icons.Filled.Article,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            onClick = onPickDocx,
-                            modifier = Modifier
-                                .weight(0.95f)
-                                .testTag("bento_docx_card")
+                // Sleek "Continue Reading" Card whenever recent files exist
+                val resumeDoc = uiState.continueReading
+                if (resumeDoc != null && !uiState.isSearchActive) {
+                    item(key = "continue_reading") {
+                        ContinueReadingCard(
+                            document = resumeDoc,
+                            renderEngine = renderEngine,
+                            onResume = { onOpenDocument(resumeDoc) }
                         )
                     }
                 }
-            }
 
-            // Recent Files Section Header + Connected M3 ButtonGroup Filter
-            item(key = "recent_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.section_recent_files),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    RecentFilterButtonGroup(
-                        selected = uiState.filter,
-                        onSelect = onSelectFilter
-                    )
+                // Compact Horizontal Quick-Action Chips Row
+                item(key = "quick_action_chips") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp)
+                    ) {
+                        item {
+                            QuickToolChip(
+                                label = "Merge",
+                                icon = Icons.Filled.MergeType,
+                                onClick = onNavigateMerge,
+                                tag = "home_chip_merge"
+                            )
+                        }
+                        item {
+                            QuickToolChip(
+                                label = "Split",
+                                icon = Icons.AutoMirrored.Filled.CallSplit,
+                                onClick = onNavigateSplit,
+                                tag = "home_chip_split"
+                            )
+                        }
+                        item {
+                            QuickToolChip(
+                                label = "Organize",
+                                icon = Icons.Filled.GridView,
+                                onClick = onQuickOrganize,
+                                tag = "home_chip_organize"
+                            )
+                        }
+                        item {
+                            QuickToolChip(
+                                label = "Crop",
+                                icon = Icons.Filled.Crop,
+                                onClick = onQuickCrop,
+                                tag = "home_chip_crop"
+                            )
+                        }
+                        item {
+                            QuickToolChip(
+                                label = "Combine",
+                                icon = Icons.Filled.Collections,
+                                onClick = onNavigateCombine,
+                                tag = "home_chip_combine"
+                            )
+                        }
+                        item {
+                            QuickToolChip(
+                                label = "Open DOCX",
+                                icon = Icons.Filled.Article,
+                                onClick = onPickDocx,
+                                tag = "home_chip_docx"
+                            )
+                        }
+                    }
                 }
-            }
 
-            if (uiState.documents.isEmpty()) {
-                item(key = "empty_recent") {
-                    EmptyRecentCard(onOpenPdf = onPickPdf)
+                // Spacious Recent Documents Header + M3 Connected ButtonGroup Filter
+                item(key = "recent_header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = stringResource(R.string.section_recent_files),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        RecentFilterButtonGroup(
+                            selected = uiState.filter,
+                            onSelect = onSelectFilter
+                        )
+                    }
                 }
-            } else {
-                items(
-                    items = uiState.documents,
-                    key = { it.id }
-                ) { doc ->
-                    RecentDocumentCard(
-                        doc = doc,
-                        onClick = { onOpenDocument(doc) },
-                        onRemove = { onRemoveRecent(doc.id) }
-                    )
+
+                if (uiState.documents.isEmpty()) {
+                    item(key = "empty_recent") {
+                        EmptyRecentCard(
+                            isSearching = uiState.searchQuery.isNotBlank(),
+                            onOpenPdf = onPickPdf
+                        )
+                    }
+                } else {
+                    items(
+                        items = uiState.documents,
+                        key = { it.id }
+                    ) { doc ->
+                        RecentDocumentCard(
+                            doc = doc,
+                            onClick = { onOpenDocument(doc) },
+                            onRemove = { onRemoveRecent(doc.id) }
+                        )
+                    }
                 }
             }
-        }
         }
 
         // Expandable M3 Expressive FloatingActionButtonMenu
@@ -326,6 +346,15 @@ fun HomeScreen(
             FloatingActionButtonMenuItem(
                 onClick = {
                     fabMenuExpanded = false
+                    onPickMultiFormat()
+                },
+                icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
+                text = { Text("Open EPUB / MD / HTML / TXT") },
+                modifier = Modifier.testTag("fab_menu_open_multi")
+            )
+            FloatingActionButtonMenuItem(
+                onClick = {
+                    fabMenuExpanded = false
                     onNavigateCombine()
                 },
                 icon = { Icon(Icons.Filled.Collections, contentDescription = null) },
@@ -337,78 +366,153 @@ fun HomeScreen(
 }
 
 @Composable
-private fun EditorialHeroCard(documentCount: Int) {
+private fun ContinueReadingCard(
+    document: RecentDocument,
+    renderEngine: PdfRenderEngine,
+    onResume: () -> Unit
+) {
+    var thumbnail by remember(document.uriString) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(document.uriString, document.lastPageIndex) {
+        if (document.type == DocumentType.PDF) {
+            thumbnail = renderEngine.renderPage(
+                uriString = document.uriString,
+                docKey = "thumb_${document.id}",
+                docVersion = 1,
+                pageIndex = document.lastPageIndex.coerceIn(0, (document.pageCount - 1).coerceAtLeast(0)),
+                targetWidthPx = 220
+            )
+        } else {
+            thumbnail = null
+        }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .height(152.dp),
+            .testTag("continue_reading_card"),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        )
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
+        onClick = onResume
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Image(
-                painter = painterResource(id = R.drawable.img_folio_banner_1797072953878),
-                contentDescription = "Folio architectural paper art banner",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Document Thumbnail Preview
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .width(74.dp)
+                    .height(100.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color(0xE0112630),
-                                Color(0xB8143342),
-                                Color(0x45143342)
-                            )
-                        )
-                    )
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                        if (thumbnail != null) Color.White
+                        else MaterialTheme.colorScheme.primaryContainer
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0x38FFFFFF)
+                val bmp = thumbnail
+                val epubCover = remember(document.coverImagePath) {
+                    document.coverImagePath?.let { File(it) }?.takeIf { it.exists() }
+                }
+                if (bmp != null && !bmp.isRecycled) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "${document.displayName} thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (epubCover != null) {
+                    AsyncImage(
+                        model = epubCover,
+                        contentDescription = "${document.displayName} cover",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = when (document.type) {
+                            DocumentType.PDF -> Icons.Filled.PictureAsPdf
+                            DocumentType.EPUB -> Icons.AutoMirrored.Filled.MenuBook
+                            else -> Icons.Filled.Article
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    Text(
+                        text = "CONTINUE READING",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.VerifiedUser,
-                            contentDescription = null,
-                            tint = Color(0xFFBFE9FA),
-                            modifier = Modifier.size(14.dp)
-                        )
                         Text(
-                            text = "100% OFFLINE STUDIO",
+                            text = document.type.name,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                 }
 
-                Column {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.displaySmall,
-                        color = Color.White
+                Text(
+                    text = document.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                val progressText = if (document.type == DocumentType.PDF && document.pageCount > 1) {
+                    "Page ${document.lastPageIndex + 1} of ${document.pageCount}"
+                } else {
+                    "Ready to resume"
+                }
+                Text(
+                    text = progressText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                LinearProgressIndicator(
+                    progress = { document.readingProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                )
+
+                Spacer(Modifier.height(2.dp))
+                FilledTonalButton(
+                    onClick = onResume,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("continue_reading_resume_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = "$documentCount local ${if (documentCount == 1) "file" else "files"} ready to view, annotate & export",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFE1EFF5),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Resume")
                 }
             }
         }
@@ -416,99 +520,50 @@ private fun EditorialHeroCard(documentCount: Int) {
 }
 
 @Composable
-private fun BentoToolCard(
-    title: String,
-    subtitle: String,
+private fun QuickToolChip(
+    label: String,
     icon: ImageVector,
-    containerColor: Color,
-    contentColor: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    tag: String
 ) {
-    Surface(
-        modifier = modifier
-            .height(104.dp)
-            .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick),
-        shape = MaterialTheme.shapes.large,
-        color = containerColor,
-        contentColor = contentColor,
-        tonalElevation = 1.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(contentColor.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+    AssistChip(
+        onClick = onClick,
+        label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+        leadingIcon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+        },
+        modifier = Modifier.testTag(tag)
+    )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun RecentFilterButtonGroup(
     selected: RecentFilter,
     onSelect: (RecentFilter) -> Unit
 ) {
-    val options = listOf(
-        RecentFilter.ALL to stringResource(R.string.filter_all),
-        RecentFilter.PDF to stringResource(R.string.filter_pdf),
-        RecentFilter.DOCX to stringResource(R.string.filter_docx)
-    )
-
-    Row(
+    LazyRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        options.forEachIndexed { index, (filter, label) ->
-            ToggleButton(
-                checked = selected == filter,
-                onCheckedChange = { if (it) onSelect(filter) },
-                shapes = when (index) {
-                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+        items(RecentFilter.entries) { filter ->
+            FilterChip(
+                selected = selected == filter,
+                onClick = { onSelect(filter) },
+                label = {
+                    Text(
+                        text = filter.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
                 },
                 modifier = Modifier
-                    .weight(1f)
                     .testTag("filter_${filter.name.lowercase()}")
                     .semantics { role = Role.RadioButton }
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1
-                )
-            }
+            )
         }
     }
 }
@@ -521,15 +576,15 @@ private fun RecentDocumentCard(
 ) {
     val context = LocalContext.current
     val isPdf = doc.type == DocumentType.PDF
-    val badgeBg = if (isPdf) {
-        MaterialTheme.colorScheme.secondaryContainer
-    } else {
-        MaterialTheme.colorScheme.primaryContainer
+    val badgeBg = when (doc.type) {
+        DocumentType.PDF -> MaterialTheme.colorScheme.secondaryContainer
+        DocumentType.EPUB -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
     }
-    val badgeFg = if (isPdf) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        MaterialTheme.colorScheme.onPrimaryContainer
+    val badgeFg = when (doc.type) {
+        DocumentType.PDF -> MaterialTheme.colorScheme.onSecondaryContainer
+        DocumentType.EPUB -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
 
     Card(
@@ -556,7 +611,11 @@ private fun RecentDocumentCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.Article,
+                    imageVector = when (doc.type) {
+                        DocumentType.PDF -> Icons.Filled.PictureAsPdf
+                        DocumentType.EPUB -> Icons.AutoMirrored.Filled.MenuBook
+                        else -> Icons.Filled.Article
+                    },
                     contentDescription = null,
                     tint = badgeFg,
                     modifier = Modifier.size(24.dp)
@@ -600,7 +659,7 @@ private fun RecentDocumentCard(
                 val meta = if (isPdf) {
                     "PDF • ${doc.pageCount} ${if (doc.pageCount == 1) "page" else "pages"} • $sizeLabel"
                 } else {
-                    "DOCX • $sizeLabel"
+                    "${doc.type.name} • $sizeLabel"
                 }
                 Text(
                     text = meta,
@@ -624,7 +683,10 @@ private fun RecentDocumentCard(
 }
 
 @Composable
-private fun EmptyRecentCard(onOpenPdf: () -> Unit) {
+private fun EmptyRecentCard(
+    isSearching: Boolean,
+    onOpenPdf: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -647,11 +709,11 @@ private fun EmptyRecentCard(onOpenPdf: () -> Unit) {
                 modifier = Modifier.size(36.dp)
             )
             Text(
-                text = stringResource(R.string.empty_recent_title),
+                text = if (isSearching) "No matching documents" else stringResource(R.string.empty_recent_title),
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                text = stringResource(R.string.empty_recent_body),
+                text = if (isSearching) "Try a different filename keyword." else stringResource(R.string.empty_recent_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

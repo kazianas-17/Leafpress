@@ -9,13 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CallSplit
-import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MergeType
-import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -50,6 +49,10 @@ import com.example.R
 import com.example.data.FolioContainer
 import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
+import com.example.ui.books.BooksScreen
+import com.example.ui.books.EpubBookReaderScreen
+import com.example.ui.books.EpubBookReaderViewModel
+import com.example.ui.books.PdfBookReaderScreen
 import com.example.ui.crop.CropScreen
 import com.example.ui.crop.CropViewModel
 import com.example.ui.docx.DocxViewerScreen
@@ -60,15 +63,27 @@ import com.example.ui.organizer.PageOrganizerScreen
 import com.example.ui.organizer.PageOrganizerViewModel
 import com.example.ui.pdf.PdfViewerScreen
 import com.example.ui.pdf.PdfViewerViewModel
+import com.example.ui.reader.PlainTextReaderScreen
+import com.example.ui.reader.RichTextReaderScreen
 import com.example.ui.settings.AppearanceSettingsScreen
 import com.example.ui.tools.CombineScreen
 import com.example.ui.tools.MergeScreen
 import com.example.ui.tools.SplitScreen
+import com.example.ui.tools.ToolsHubScreen
 import com.example.ui.tools.ToolsViewModel
 import kotlinx.serialization.Serializable
 
+data class IncomingDocumentLaunch(
+    val uriString: String,
+    val displayName: String,
+    val type: DocumentType,
+    val pageIndex: Int = 0
+)
+
 // Type-safe @Serializable Navigation Compose routes
 @Serializable object HomeRoute
+@Serializable object BooksRoute
+@Serializable object ToolsRoute
 @Serializable object MergeRoute
 @Serializable object SplitRoute
 @Serializable object CombineRoute
@@ -76,6 +91,34 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class PdfViewerRoute(
+    val uriString: String,
+    val displayName: String,
+    val initialPageIndex: Int = 0
+)
+
+@Serializable
+data class PdfBookReaderRoute(
+    val uriString: String,
+    val displayName: String,
+    val initialPageIndex: Int = 0
+)
+
+@Serializable
+data class EpubBookReaderRoute(
+    val uriString: String,
+    val displayName: String,
+    val initialChapterIndex: Int = 0
+)
+
+@Serializable
+data class RichTextReaderRoute(
+    val uriString: String,
+    val displayName: String,
+    val docTypeName: String
+)
+
+@Serializable
+data class PlainTextReaderRoute(
     val uriString: String,
     val displayName: String
 )
@@ -96,7 +139,8 @@ data class CropRoute(
 @Serializable
 data class DocxViewerRoute(
     val uriString: String,
-    val displayName: String
+    val displayName: String,
+    val docTypeName: String = DocumentType.DOCX.name
 )
 
 private enum class HubDestination(
@@ -106,10 +150,27 @@ private enum class HubDestination(
     val unselectedIcon: ImageVector,
     val tag: String
 ) {
-    HOME(HomeRoute, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_tab_home"),
-    MERGE(MergeRoute, R.string.nav_merge, Icons.Filled.MergeType, Icons.Outlined.MergeType, "nav_tab_merge"),
-    SPLIT(SplitRoute, R.string.nav_split, Icons.AutoMirrored.Filled.CallSplit, Icons.AutoMirrored.Filled.CallSplit, "nav_tab_split"),
-    COMBINE(CombineRoute, R.string.nav_combine, Icons.Filled.Collections, Icons.Outlined.Collections, "nav_tab_combine")
+    HOME(
+        route = HomeRoute,
+        labelRes = R.string.nav_home,
+        selectedIcon = Icons.Filled.Home,
+        unselectedIcon = Icons.Outlined.Home,
+        tag = "nav_tab_home"
+    ),
+    BOOKS(
+        route = BooksRoute,
+        labelRes = R.string.nav_books,
+        selectedIcon = Icons.AutoMirrored.Filled.MenuBook,
+        unselectedIcon = Icons.AutoMirrored.Outlined.MenuBook,
+        tag = "nav_tab_books"
+    ),
+    TOOLS(
+        route = ToolsRoute,
+        labelRes = R.string.nav_tools,
+        selectedIcon = Icons.Filled.Build,
+        unselectedIcon = Icons.Outlined.Build,
+        tag = "nav_tab_tools"
+    )
 }
 
 private enum class PendingPdfPickerAction {
@@ -122,7 +183,9 @@ private enum class PendingPdfPickerAction {
 fun FolioApp(
     container: FolioContainer,
     incomingUri: Uri?,
-    onIncomingUriConsumed: () -> Unit
+    onIncomingUriConsumed: () -> Unit,
+    incomingLaunch: IncomingDocumentLaunch? = null,
+    onIncomingLaunchConsumed: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val homeViewModel: HomeViewModel = viewModel(
@@ -139,6 +202,7 @@ fun FolioApp(
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val toolsUiState by toolsViewModel.uiState.collectAsStateWithLifecycle()
     val allRecentDocs by container.documentRepository.recentDocuments.collectAsStateWithLifecycle(initialValue = emptyList())
+    val booksList by container.documentRepository.books.collectAsStateWithLifecycle(initialValue = emptyList())
     val recentPdfs = remember(allRecentDocs) {
         allRecentDocs.filter { it.type == DocumentType.PDF }
     }
@@ -147,15 +211,67 @@ fun FolioApp(
     var pendingPickerAction by remember { mutableStateOf(PendingPdfPickerAction.OPEN_VIEWER) }
     var documentMutationSignal by remember { mutableIntStateOf(0) }
 
+    // General document routing (from Home, Tools, or external QuickPreview hand-off)
     val openDocument: (RecentDocument) -> Unit = { doc ->
         homeViewModel.touchDocument(doc)
         when (doc.type) {
             DocumentType.PDF -> navController.navigate(
-                PdfViewerRoute(uriString = doc.uriString, displayName = doc.displayName)
+                PdfViewerRoute(
+                    uriString = doc.uriString,
+                    displayName = doc.displayName,
+                    initialPageIndex = doc.lastPageIndex
+                )
+            )
+            DocumentType.EPUB -> navController.navigate(
+                EpubBookReaderRoute(
+                    uriString = doc.uriString,
+                    displayName = doc.displayName,
+                    initialChapterIndex = doc.lastPageIndex
+                )
             )
             DocumentType.DOCX -> navController.navigate(
-                DocxViewerRoute(uriString = doc.uriString, displayName = doc.displayName)
+                DocxViewerRoute(
+                    uriString = doc.uriString,
+                    displayName = doc.displayName,
+                    docTypeName = doc.type.name
+                )
             )
+            DocumentType.MARKDOWN,
+            DocumentType.HTML -> navController.navigate(
+                RichTextReaderRoute(
+                    uriString = doc.uriString,
+                    displayName = doc.displayName,
+                    docTypeName = doc.type.name
+                )
+            )
+            DocumentType.TEXT -> navController.navigate(
+                PlainTextReaderRoute(
+                    uriString = doc.uriString,
+                    displayName = doc.displayName
+                )
+            )
+        }
+    }
+
+    // Distraction-free Book Reader routing exclusively from the Books tab (ZERO studio tools!)
+    val openBookInSanctuary: (RecentDocument) -> Unit = { book ->
+        homeViewModel.touchDocument(book)
+        when (book.type) {
+            DocumentType.PDF -> navController.navigate(
+                PdfBookReaderRoute(
+                    uriString = book.uriString,
+                    displayName = book.displayName,
+                    initialPageIndex = book.lastPageIndex
+                )
+            )
+            DocumentType.EPUB -> navController.navigate(
+                EpubBookReaderRoute(
+                    uriString = book.uriString,
+                    displayName = book.displayName,
+                    initialChapterIndex = book.lastPageIndex
+                )
+            )
+            else -> openDocument(book)
         }
     }
 
@@ -187,7 +303,91 @@ fun FolioApp(
         }
     }
 
-    // Handle external ACTION_VIEW intents for PDF / DOCX
+    // Multi-format picker for EPUB, Markdown, HTML, TXT, DOCX, PDF
+    val pickMultiFormatLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            homeViewModel.openExternalUri(uri, forcedType = null) { doc ->
+                openDocument(doc)
+            }
+        }
+    }
+
+    // Dedicated Bookshelf picker strictly filtered to PDF and EPUB books
+    val pickBookOnlyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            homeViewModel.openExternalUri(uri, forcedType = null) { book ->
+                openBookInSanctuary(book)
+            }
+        }
+    }
+
+    val launchQuickOrganize: () -> Unit = {
+        val latestPdf = recentPdfs.firstOrNull()
+        if (latestPdf != null) {
+            navController.navigate(PageOrganizerRoute(latestPdf.uriString, latestPdf.displayName))
+        } else {
+            pendingPickerAction = PendingPdfPickerAction.OPEN_ORGANIZE
+            pickPdfLauncher.launch(arrayOf("application/pdf"))
+        }
+    }
+
+    val launchQuickCrop: () -> Unit = {
+        val latestPdf = recentPdfs.firstOrNull()
+        if (latestPdf != null) {
+            navController.navigate(CropRoute(latestPdf.uriString, latestPdf.displayName, 0))
+        } else {
+            pendingPickerAction = PendingPdfPickerAction.OPEN_CROP
+            pickPdfLauncher.launch(arrayOf("application/pdf"))
+        }
+    }
+
+    // Handle direct hand-off from QuickPreviewActivity -> "Open in Folio"
+    LaunchedEffect(incomingLaunch) {
+        val launch = incomingLaunch ?: return@LaunchedEffect
+        when (launch.type) {
+            DocumentType.PDF -> navController.navigate(
+                PdfViewerRoute(
+                    uriString = launch.uriString,
+                    displayName = launch.displayName,
+                    initialPageIndex = launch.pageIndex
+                )
+            )
+            DocumentType.EPUB -> navController.navigate(
+                EpubBookReaderRoute(
+                    uriString = launch.uriString,
+                    displayName = launch.displayName,
+                    initialChapterIndex = launch.pageIndex
+                )
+            )
+            DocumentType.DOCX -> navController.navigate(
+                DocxViewerRoute(
+                    uriString = launch.uriString,
+                    displayName = launch.displayName,
+                    docTypeName = launch.type.name
+                )
+            )
+            DocumentType.MARKDOWN,
+            DocumentType.HTML -> navController.navigate(
+                RichTextReaderRoute(
+                    uriString = launch.uriString,
+                    displayName = launch.displayName,
+                    docTypeName = launch.type.name
+                )
+            )
+            DocumentType.TEXT -> navController.navigate(
+                PlainTextReaderRoute(
+                    uriString = launch.uriString,
+                    displayName = launch.displayName
+                )
+            )
+        }
+        onIncomingLaunchConsumed()
+    }
+
     LaunchedEffect(incomingUri) {
         val uri = incomingUri ?: return@LaunchedEffect
         homeViewModel.openExternalUri(uri) { doc ->
@@ -207,12 +407,11 @@ fun FolioApp(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
 
-    // Strictly hide ALL Home navigation chrome whenever a document screen is open
+    // Strictly show bottom NavigationBar / side NavigationRail ONLY on the 3 clean hub tabs
     val isHubDestination = currentDestination == null ||
         currentDestination.hasRoute<HomeRoute>() ||
-        currentDestination.hasRoute<MergeRoute>() ||
-        currentDestination.hasRoute<SplitRoute>() ||
-        currentDestination.hasRoute<CombineRoute>()
+        currentDestination.hasRoute<BooksRoute>() ||
+        currentDestination.hasRoute<ToolsRoute>()
 
     val navigateToHubTab: (Any) -> Unit = { route ->
         navController.navigate(route) {
@@ -236,34 +435,17 @@ fun FolioApp(
                 composable<HomeRoute> {
                     HomeScreen(
                         uiState = homeUiState,
+                        renderEngine = container.renderEngine,
                         onSelectFilter = { homeViewModel.setFilter(it) },
+                        onToggleSearch = { homeViewModel.toggleSearch(it) },
+                        onSearchQueryChange = { homeViewModel.setSearchQuery(it) },
                         onOpenDocument = openDocument,
                         onRemoveRecent = { homeViewModel.removeRecent(it) },
-                        onNavigateMerge = { navigateToHubTab(MergeRoute) },
-                        onNavigateSplit = { navigateToHubTab(SplitRoute) },
-                        onNavigateCombine = { navigateToHubTab(CombineRoute) },
-                        onQuickOrganize = {
-                            val latestPdf = recentPdfs.firstOrNull()
-                            if (latestPdf != null) {
-                                navController.navigate(
-                                    PageOrganizerRoute(latestPdf.uriString, latestPdf.displayName)
-                                )
-                            } else {
-                                pendingPickerAction = PendingPdfPickerAction.OPEN_ORGANIZE
-                                pickPdfLauncher.launch(arrayOf("application/pdf"))
-                            }
-                        },
-                        onQuickCrop = {
-                            val latestPdf = recentPdfs.firstOrNull()
-                            if (latestPdf != null) {
-                                navController.navigate(
-                                    CropRoute(latestPdf.uriString, latestPdf.displayName, 0)
-                                )
-                            } else {
-                                pendingPickerAction = PendingPdfPickerAction.OPEN_CROP
-                                pickPdfLauncher.launch(arrayOf("application/pdf"))
-                            }
-                        },
+                        onNavigateMerge = { navController.navigate(MergeRoute) },
+                        onNavigateSplit = { navController.navigate(SplitRoute) },
+                        onNavigateCombine = { navController.navigate(CombineRoute) },
+                        onQuickOrganize = launchQuickOrganize,
+                        onQuickCrop = launchQuickCrop,
                         onPickPdf = {
                             pendingPickerAction = PendingPdfPickerAction.OPEN_VIEWER
                             pickPdfLauncher.launch(arrayOf("application/pdf"))
@@ -273,8 +455,53 @@ fun FolioApp(
                                 arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
                             )
                         },
+                        onPickMultiFormat = {
+                            pickMultiFormatLauncher.launch(
+                                arrayOf(
+                                    "application/epub+zip",
+                                    "text/markdown",
+                                    "text/x-markdown",
+                                    "text/html",
+                                    "text/plain",
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                )
+                            )
+                        },
                         onOpenAppearanceSettings = {
                             navController.navigate(AppearanceSettingsRoute)
+                        }
+                    )
+                }
+
+                composable<BooksRoute> {
+                    BooksScreen(
+                        books = booksList,
+                        renderEngine = container.renderEngine,
+                        onOpenBook = openBookInSanctuary,
+                        onToggleFavorite = { homeViewModel.toggleFavorite(it) },
+                        onImportBook = {
+                            pickBookOnlyLauncher.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "application/epub+zip"
+                                )
+                            )
+                        }
+                    )
+                }
+
+                composable<ToolsRoute> {
+                    ToolsHubScreen(
+                        onOpenMerge = { navController.navigate(MergeRoute) },
+                        onOpenSplit = { navController.navigate(SplitRoute) },
+                        onOpenOrganize = launchQuickOrganize,
+                        onOpenCrop = launchQuickCrop,
+                        onOpenCombine = { navController.navigate(CombineRoute) },
+                        onOpenDocx = {
+                            pickDocxLauncher.launch(
+                                arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                            )
                         }
                     )
                 }
@@ -296,6 +523,7 @@ fun FolioApp(
                         uiState = toolsUiState,
                         recentPdfs = recentPdfs,
                         viewModel = toolsViewModel,
+                        onBack = { navController.popBackStack() },
                         onOpenDocument = openDocument
                     )
                 }
@@ -305,6 +533,7 @@ fun FolioApp(
                         uiState = toolsUiState,
                         recentPdfs = recentPdfs,
                         viewModel = toolsViewModel,
+                        onBack = { navController.popBackStack() },
                         onOpenDocument = openDocument
                     )
                 }
@@ -314,11 +543,12 @@ fun FolioApp(
                         uiState = toolsUiState,
                         recentPdfs = recentPdfs,
                         viewModel = toolsViewModel,
+                        onBack = { navController.popBackStack() },
                         onOpenDocument = openDocument
                     )
                 }
 
-                // Focused Document Destinations — NO Home navigation bar or rail!
+                // Studio PDF Viewer (full tools: Annotate, Organize, Crop)
                 composable<PdfViewerRoute> { backStackEntry ->
                     val route = backStackEntry.toRoute<PdfViewerRoute>()
                     val vm: PdfViewerViewModel = viewModel(
@@ -331,7 +561,6 @@ fun FolioApp(
                             repository = container.documentRepository
                         )
                     )
-                    // Refresh bitmaps if Crop or Organizer mutated this PDF while on top of the backstack
                     var lastSeenMutation by remember { mutableIntStateOf(documentMutationSignal) }
                     LaunchedEffect(documentMutationSignal) {
                         if (documentMutationSignal != lastSeenMutation) {
@@ -341,6 +570,7 @@ fun FolioApp(
                     }
                     PdfViewerScreen(
                         viewModel = vm,
+                        initialPageIndex = route.initialPageIndex,
                         onBack = { navController.popBackStack() },
                         onOpenOrganize = { uri, name ->
                             navController.navigate(PageOrganizerRoute(uri, name))
@@ -348,6 +578,75 @@ fun FolioApp(
                         onOpenCrop = { uri, name, pageIdx ->
                             navController.navigate(CropRoute(uri, name, pageIdx))
                         }
+                    )
+                }
+
+                // Distraction-Free PDF Book Reader (opened from Books tab — ZERO studio tools!)
+                composable<PdfBookReaderRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<PdfBookReaderRoute>()
+                    val vm: PdfViewerViewModel = viewModel(
+                        key = "book_pdf_${route.uriString}",
+                        factory = PdfViewerViewModel.factory(
+                            uriString = route.uriString,
+                            displayName = route.displayName,
+                            renderEngine = container.renderEngine,
+                            manipulationEngine = container.manipulationEngine,
+                            repository = container.documentRepository
+                        )
+                    )
+                    PdfBookReaderScreen(
+                        viewModel = vm,
+                        repository = container.documentRepository,
+                        readerPreferencesRepository = container.readerPreferencesRepository,
+                        initialPageIndex = route.initialPageIndex,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                // Distraction-Free EPUB Book Reader (TOC drawer, Reading Comfort, Bookmarks & Notes)
+                composable<EpubBookReaderRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<EpubBookReaderRoute>()
+                    val vm: EpubBookReaderViewModel = viewModel(
+                        key = "book_epub_${route.uriString}",
+                        factory = EpubBookReaderViewModel.factory(
+                            uriString = route.uriString,
+                            displayName = route.displayName,
+                            initialChapterIndex = route.initialChapterIndex,
+                            epubParser = container.epubParser,
+                            repository = container.documentRepository,
+                            readerPreferences = container.readerPreferencesRepository
+                        )
+                    )
+                    EpubBookReaderScreen(
+                        viewModel = vm,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                // Dedicated Markdown & Offline HTML Reader
+                composable<RichTextReaderRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<RichTextReaderRoute>()
+                    val docType = runCatching { DocumentType.valueOf(route.docTypeName) }
+                        .getOrDefault(DocumentType.MARKDOWN)
+                    RichTextReaderScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        documentType = docType,
+                        universalConverter = container.universalHtmlConverter,
+                        readerPreferencesRepository = container.readerPreferencesRepository,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                // Dedicated Fast Plain Text (.txt) Reader
+                composable<PlainTextReaderRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<PlainTextReaderRoute>()
+                    PlainTextReaderScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        universalConverter = container.universalHtmlConverter,
+                        readerPreferencesRepository = container.readerPreferencesRepository,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -399,12 +698,16 @@ fun FolioApp(
 
                 composable<DocxViewerRoute> { backStackEntry ->
                     val route = backStackEntry.toRoute<DocxViewerRoute>()
+                    val docType = runCatching { DocumentType.valueOf(route.docTypeName) }
+                        .getOrDefault(DocumentType.DOCX)
                     val vm: DocxViewerViewModel = viewModel(
-                        key = "docx_${route.uriString}",
+                        key = "docx_${route.uriString}_${docType.name}",
                         factory = DocxViewerViewModel.factory(
                             uriString = route.uriString,
                             displayName = route.displayName,
+                            documentType = docType,
                             docxEngine = container.docxEngine,
+                            universalConverter = container.universalHtmlConverter,
                             repository = container.documentRepository
                         )
                     )
@@ -426,9 +729,8 @@ fun FolioApp(
                         HubDestination.entries.forEach { dest ->
                             val selected = when (dest) {
                                 HubDestination.HOME -> currentDestination?.hasRoute<HomeRoute>() ?: true
-                                HubDestination.MERGE -> currentDestination?.hasRoute<MergeRoute>() ?: false
-                                HubDestination.SPLIT -> currentDestination?.hasRoute<SplitRoute>() ?: false
-                                HubDestination.COMBINE -> currentDestination?.hasRoute<CombineRoute>() ?: false
+                                HubDestination.BOOKS -> currentDestination?.hasRoute<BooksRoute>() ?: false
+                                HubDestination.TOOLS -> currentDestination?.hasRoute<ToolsRoute>() ?: false
                             }
                             NavigationRailItem(
                                 selected = selected,
@@ -463,9 +765,8 @@ fun FolioApp(
                             HubDestination.entries.forEach { dest ->
                                 val selected = when (dest) {
                                     HubDestination.HOME -> currentDestination?.hasRoute<HomeRoute>() ?: true
-                                    HubDestination.MERGE -> currentDestination?.hasRoute<MergeRoute>() ?: false
-                                    HubDestination.SPLIT -> currentDestination?.hasRoute<SplitRoute>() ?: false
-                                    HubDestination.COMBINE -> currentDestination?.hasRoute<CombineRoute>() ?: false
+                                    HubDestination.BOOKS -> currentDestination?.hasRoute<BooksRoute>() ?: false
+                                    HubDestination.TOOLS -> currentDestination?.hasRoute<ToolsRoute>() ?: false
                                 }
                                 NavigationBarItem(
                                     selected = selected,
@@ -491,7 +792,6 @@ fun FolioApp(
                 }
             }
         } else {
-            // Document open: Zero Home navigation chrome — full-bleed document canvas
             Box(modifier = Modifier.fillMaxSize()) {
                 navHostContent(Modifier.fillMaxSize())
             }

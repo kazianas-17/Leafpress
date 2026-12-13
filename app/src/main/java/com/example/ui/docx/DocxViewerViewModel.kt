@@ -6,7 +6,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.docx.DocxEngine
 import com.example.data.docx.DocxThemeTokens
+import com.example.data.docx.UniversalDocumentHtmlConverter
 import com.example.data.repository.DocumentRepository
+import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +19,7 @@ import kotlinx.coroutines.launch
 data class DocxViewerUiState(
     val uriString: String = "",
     val displayName: String = "",
+    val documentType: DocumentType = DocumentType.DOCX,
     val rawBodyHtml: String = "",
     val styledHtml: String = "",
     val isLoading: Boolean = true,
@@ -29,14 +32,17 @@ data class DocxViewerUiState(
 class DocxViewerViewModel(
     private val initialUriString: String,
     private val initialDisplayName: String,
+    private val documentType: DocumentType,
     private val docxEngine: DocxEngine,
+    private val universalConverter: UniversalDocumentHtmlConverter,
     private val repository: DocumentRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         DocxViewerUiState(
             uriString = initialUriString,
-            displayName = initialDisplayName
+            displayName = initialDisplayName,
+            documentType = documentType
         )
     )
     val uiState: StateFlow<DocxViewerUiState> = _uiState.asStateFlow()
@@ -53,7 +59,12 @@ class DocxViewerViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                val converted = docxEngine.convertDocxToHtml(initialUriString, tokens)
+                val converted = universalConverter.convertToHtml(
+                    uriString = initialUriString,
+                    displayName = initialDisplayName,
+                    type = documentType,
+                    tokens = tokens
+                )
                 _uiState.update {
                     it.copy(
                         rawBodyHtml = converted.bodyHtml,
@@ -65,7 +76,7 @@ class DocxViewerViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = "Could not open DOCX: ${e.message ?: "Unknown error"}"
+                        errorMessage = "Could not open ${documentType.name}: ${e.message ?: "Unknown error"}"
                     )
                 }
             }
@@ -107,7 +118,9 @@ class DocxViewerViewModel(
         fun factory(
             uriString: String,
             displayName: String,
+            documentType: DocumentType,
             docxEngine: DocxEngine,
+            universalConverter: UniversalDocumentHtmlConverter,
             repository: DocumentRepository
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -115,7 +128,9 @@ class DocxViewerViewModel(
                 return DocxViewerViewModel(
                     initialUriString = uriString,
                     initialDisplayName = displayName,
+                    documentType = documentType,
                     docxEngine = docxEngine,
+                    universalConverter = universalConverter,
                     repository = repository
                 ) as T
             }

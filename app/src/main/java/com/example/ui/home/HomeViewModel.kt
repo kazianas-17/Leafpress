@@ -17,8 +17,11 @@ import kotlinx.coroutines.launch
 
 data class HomeUiState(
     val filter: RecentFilter = RecentFilter.ALL,
+    val searchQuery: String = "",
+    val isSearchActive: Boolean = false,
+    val continueReading: RecentDocument? = null,
     val documents: List<RecentDocument> = emptyList(),
-    val allDocumentCount: Int = 0,
+    val allDocuments: List<RecentDocument> = emptyList(),
     val isLoading: Boolean = true
 )
 
@@ -27,22 +30,39 @@ class HomeViewModel(
 ) : ViewModel() {
 
     private val selectedFilter = MutableStateFlow(RecentFilter.ALL)
+    private val searchQuery = MutableStateFlow("")
+    private val isSearchActive = MutableStateFlow(false)
     private val initialized = MutableStateFlow(false)
 
     val uiState: StateFlow<HomeUiState> = combine(
         repository.recentDocuments,
         selectedFilter,
+        searchQuery,
+        isSearchActive,
         initialized
-    ) { docs, filter, isReady ->
-        val filtered = when (filter) {
+    ) { docs, filter, query, searchOpen, isReady ->
+        val byType = when (filter) {
             RecentFilter.ALL -> docs
             RecentFilter.PDF -> docs.filter { it.type == DocumentType.PDF }
+            RecentFilter.EPUB -> docs.filter { it.type == DocumentType.EPUB }
             RecentFilter.DOCX -> docs.filter { it.type == DocumentType.DOCX }
+            RecentFilter.MARKDOWN -> docs.filter { it.type == DocumentType.MARKDOWN }
+            RecentFilter.HTML -> docs.filter { it.type == DocumentType.HTML }
+            RecentFilter.TEXT -> docs.filter { it.type == DocumentType.TEXT }
+        }
+        val trimmed = query.trim()
+        val filtered = if (trimmed.isEmpty()) {
+            byType
+        } else {
+            byType.filter { it.displayName.contains(trimmed, ignoreCase = true) }
         }
         HomeUiState(
             filter = filter,
+            searchQuery = query,
+            isSearchActive = searchOpen,
+            continueReading = docs.firstOrNull(),
             documents = filtered,
-            allDocumentCount = docs.size,
+            allDocuments = docs,
             isLoading = !isReady && docs.isEmpty()
         )
     }.stateIn(
@@ -62,6 +82,15 @@ class HomeViewModel(
         selectedFilter.value = filter
     }
 
+    fun toggleSearch(active: Boolean) {
+        isSearchActive.value = active
+        if (!active) searchQuery.value = ""
+    }
+
+    fun setSearchQuery(query: String) {
+        searchQuery.value = query
+    }
+
     fun openExternalUri(
         uri: Uri,
         forcedType: DocumentType? = null,
@@ -70,6 +99,12 @@ class HomeViewModel(
         viewModelScope.launch {
             val doc = repository.registerExternalUri(uri, forcedType)
             onReady(doc)
+        }
+    }
+
+    fun toggleFavorite(doc: RecentDocument) {
+        viewModelScope.launch {
+            repository.toggleFavorite(doc.id, !doc.isFavorite)
         }
     }
 

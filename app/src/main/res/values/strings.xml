@@ -4,6 +4,8 @@
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
+    <string name="nav_books">Books</string>
+    <string name="nav_tools">Tools</string>
     <string name="nav_merge">Merge</string>
     <string name="nav_split">Split</string>
     <string name="nav_combine">Combine</string>
@@ -37,6 +39,8 @@
 
     <!-- Document Actions & Dialogs -->
     <string name="cd_back">Navigate back</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_more_options">More options</string>
     <string name="cd_toggle_dark_reading">Toggle dark reading mode</string>
     <string name="cd_edit_mode">Toggle annotate mode</string>
     <string name="cd_organize_pages">Organize pages</string>
@@ -52,6 +56,10 @@
     <string name="tool_ink">Ink</string>
     <string name="tool_highlight">Highlight</string>
     <string name="tool_text">Text</string>
+
+    <!-- Quick Preview -->
+    <string name="quick_preview_open_in_folio">Open in Folio</string>
+    <string name="quick_preview_share">Share</string>
 
     <!-- Unsaved changes dialog -->
     <string name="dialog_unsaved_title">Unsaved changes</string>

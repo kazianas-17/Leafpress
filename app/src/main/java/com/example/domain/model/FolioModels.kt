@@ -4,14 +4,52 @@ import java.util.UUID
 
 enum class DocumentType {
     PDF,
-    DOCX
+    DOCX,
+    EPUB,
+    MARKDOWN,
+    HTML,
+    TEXT
 }
 
-enum class RecentFilter {
-    ALL,
-    PDF,
-    DOCX
+enum class RecentFilter(val label: String) {
+    ALL("All"),
+    PDF("PDF"),
+    EPUB("EPUB"),
+    DOCX("DOCX"),
+    MARKDOWN("Markdown"),
+    HTML("HTML"),
+    TEXT("Text")
 }
+
+enum class ReaderPaperTheme(val label: String) {
+    LIGHT("Light"),
+    SEPIA("Warm Sepia"),
+    DARK("Dark"),
+    PURE_BLACK("Pure Black")
+}
+
+enum class ReaderFontFamily(val label: String) {
+    SERIF("Serif"),
+    SANS("Sans")
+}
+
+enum class TxtFontFamily(val label: String) {
+    SANS("Sans"),
+    SERIF("Serif"),
+    MONOSPACE("Mono")
+}
+
+data class ReaderComfortSettings(
+    val paperTheme: ReaderPaperTheme = ReaderPaperTheme.LIGHT,
+    val brightness: Float = -1f, // -1f = follow system brightness, 0.05f..1.0f = manual override
+    val fontSizeSp: Float = 18f,
+    val lineHeightMultiplier: Float = 1.65f,
+    val epubFontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
+    val txtFontSizeSp: Float = 16f,
+    val txtLineHeightMultiplier: Float = 1.55f,
+    val txtFontFamily: TxtFontFamily = TxtFontFamily.SANS,
+    val htmlApplyFolioTheme: Boolean = true
+)
 
 data class RecentDocument(
     val id: String,
@@ -22,7 +60,80 @@ data class RecentDocument(
     val pageCount: Int,
     val sizeBytes: Long,
     val lastOpenedMillis: Long,
+    val lastPageIndex: Int = 0,
+    val scrollFraction: Float = 0f,
+    val author: String? = null,
+    val coverImagePath: String? = null,
+    val lastChapterTitle: String? = null,
+    val isFavorite: Boolean = false,
     val isDemo: Boolean = false
+) {
+    private val isOnEpubCover: Boolean
+        get() = type == DocumentType.EPUB &&
+            (lastChapterTitle.equals("Cover", ignoreCase = true) ||
+                (lastPageIndex == 0 && !coverImagePath.isNullOrBlank()))
+
+    val readingProgress: Float
+        get() {
+            if (isOnEpubCover) return 0f
+            val totalUnits = pageCount.coerceAtLeast(1)
+            if (type == DocumentType.EPUB) {
+                val chapterIdxZeroBased = if (!coverImagePath.isNullOrBlank()) {
+                    (lastPageIndex - 1).coerceIn(0, totalUnits - 1)
+                } else {
+                    lastPageIndex.coerceIn(0, totalUnits - 1)
+                }
+                val frac = (chapterIdxZeroBased + scrollFraction.coerceIn(0f, 1f)) / totalUnits.toFloat()
+                return (if (chapterIdxZeroBased == 0 && scrollFraction <= 0.02f) 1f / totalUnits.toFloat() else frac)
+                    .coerceIn(0.04f, 1f)
+            }
+            if (totalUnits <= 1) {
+                return scrollFraction.coerceIn(0.05f, 1f)
+            }
+            val discreteFallback = (lastPageIndex + 1).toFloat() / totalUnits.toFloat()
+            return discreteFallback.coerceIn(0.04f, 1f)
+        }
+
+    val readingProgressPercent: Int
+        get() = if (isOnEpubCover) 0 else (readingProgress * 100f).toInt().coerceIn(1, 100)
+
+    val progressSummary: String
+        get() = when (type) {
+            DocumentType.PDF -> "Page ${(lastPageIndex + 1).coerceIn(1, pageCount.coerceAtLeast(1))} of ${pageCount.coerceAtLeast(1)} • ${readingProgressPercent}%"
+            DocumentType.EPUB -> {
+                if (isOnEpubCover) {
+                    "Cover"
+                } else {
+                    val totalChapters = pageCount.coerceAtLeast(1)
+                    val chapterNum = if (!coverImagePath.isNullOrBlank()) {
+                        lastPageIndex.coerceIn(1, totalChapters)
+                    } else {
+                        (lastPageIndex + 1).coerceIn(1, totalChapters)
+                    }
+                    "Chapter $chapterNum of $totalChapters • ${readingProgressPercent}%"
+                }
+            }
+            else -> "${readingProgressPercent}% read"
+        }
+}
+
+data class BookBookmark(
+    val id: String = UUID.randomUUID().toString(),
+    val documentUri: String,
+    val unitIndex: Int, // pageIndex for PDF, chapterIndex for EPUB
+    val scrollFraction: Float = 0f,
+    val label: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class BookNoteHighlight(
+    val id: String = UUID.randomUUID().toString(),
+    val documentUri: String,
+    val unitIndex: Int,
+    val quotedText: String,
+    val noteText: String,
+    val colorArgb: Long = 0xFFFFE066L,
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
 enum class AnnotationTool {

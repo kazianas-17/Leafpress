@@ -1,6 +1,7 @@
 package com.example.data.demo
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -16,7 +18,9 @@ import java.util.zip.ZipOutputStream
 
 data class DemoFiles(
     val samplePdf: File,
-    val sampleDocx: File
+    val sampleDocx: File,
+    val sampleEpub: File,
+    val sampleMarkdown: File
 )
 
 class DemoDocumentGenerator(private val context: Context) {
@@ -25,6 +29,8 @@ class DemoDocumentGenerator(private val context: Context) {
         val dir = File(context.filesDir, "folio_demos").apply { mkdirs() }
         val pdfFile = File(dir, "Folio_Studio_Guide.pdf")
         val docxFile = File(dir, "Project_Brief_Sample.docx")
+        val epubFile = File(dir, "The_Craft_of_Offline_Reading.epub")
+        val mdFile = File(dir, "Folio_Reader_Notes.md")
 
         if (!pdfFile.exists() || pdfFile.length() == 0L) {
             generateSamplePdf(pdfFile)
@@ -32,7 +38,18 @@ class DemoDocumentGenerator(private val context: Context) {
         if (!docxFile.exists() || docxFile.length() == 0L) {
             generateSampleDocx(docxFile)
         }
-        DemoFiles(samplePdf = pdfFile, sampleDocx = docxFile)
+        if (!epubFile.exists() || epubFile.length() == 0L) {
+            generateSampleEpub(epubFile)
+        }
+        if (!mdFile.exists() || mdFile.length() == 0L) {
+            generateSampleMarkdown(mdFile)
+        }
+        DemoFiles(
+            samplePdf = pdfFile,
+            sampleDocx = docxFile,
+            sampleEpub = epubFile,
+            sampleMarkdown = mdFile
+        )
     }
 
     private fun generateSamplePdf(outputFile: File) {
@@ -464,4 +481,251 @@ class DemoDocumentGenerator(private val context: Context) {
             addEntry("word/document.xml", documentXml)
         }
     }
+
+    /**
+     * Generates a valid EPUB 3 archive with embedded editorial PNG cover art, nav.xhtml, toc.ncx,
+     * and 3 chapters so users can immediately experience Folio's Reading Sanctuary and EPUB Reader.
+     */
+    internal fun generateSampleEpub(outputFile: File) {
+        val containerXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles>
+                <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+              </rootfiles>
+            </container>
+        """.trimIndent()
+
+        val contentOpf = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="bookid">urn:uuid:folio-offline-reading-001</dc:identifier>
+                <dc:title>The Craft of Offline Reading</dc:title>
+                <dc:creator>Folio Editorial Press</dc:creator>
+                <dc:language>en</dc:language>
+                <meta name="cover" content="cover-image"/>
+              </metadata>
+              <manifest>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                <item id="cover-image" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+                <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+                <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+                <item id="ch3" href="chapter3.xhtml" media-type="application/xhtml+xml"/>
+              </manifest>
+              <spine toc="ncx">
+                <itemref idref="ch1"/>
+                <itemref idref="ch2"/>
+                <itemref idref="ch3"/>
+              </spine>
+            </package>
+        """.trimIndent()
+
+        val navXhtml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+              <head><title>Table of Contents</title></head>
+              <body>
+                <nav epub:type="toc" id="toc">
+                  <h1>Contents</h1>
+                  <ol>
+                    <li><a href="chapter1.xhtml">Chapter 1: Quiet Typography</a></li>
+                    <li><a href="chapter2.xhtml">Chapter 2: Paper, Light, and Focus</a></li>
+                    <li><a href="chapter3.xhtml">Chapter 3: Notes in the Margin</a></li>
+                  </ol>
+                </nav>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val tocNcx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+              <head><meta name="dtb:uid" content="urn:uuid:folio-offline-reading-001"/></head>
+              <docTitle><text>The Craft of Offline Reading</text></docTitle>
+              <navMap>
+                <navPoint id="np-1" playOrder="1">
+                  <navLabel><text>Chapter 1: Quiet Typography</text></navLabel>
+                  <content src="chapter1.xhtml"/>
+                </navPoint>
+                <navPoint id="np-2" playOrder="2">
+                  <navLabel><text>Chapter 2: Paper, Light, and Focus</text></navLabel>
+                  <content src="chapter2.xhtml"/>
+                </navPoint>
+                <navPoint id="np-3" playOrder="3">
+                  <navLabel><text>Chapter 3: Notes in the Margin</text></navLabel>
+                  <content src="chapter3.xhtml"/>
+                </navPoint>
+              </navMap>
+            </ncx>
+        """.trimIndent()
+
+        val chapter1 = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+              <head><title>Chapter 1: Quiet Typography</title></head>
+              <body>
+                <h1>Chapter 1: Quiet Typography</h1>
+                <p>Good digital reading begins when the interface steps aside. When margins breathe, line spacing stays unhurried, and the page surface matches the ambient light around you, long-form reading stops feeling like staring at software.</p>
+                <blockquote>“Typography is what language looks like when it is allowed to settle onto paper without interruption.”</blockquote>
+                <p>Inside Folio’s Reading Sanctuary, every chapter is parsed directly on your device—no cloud sync, no network calls, and zero distractions from utility toolbars. Tap anywhere on the page to reveal or tuck away the top bar, or open the Contents drawer to move smoothly across chapters.</p>
+                <h2>Finding Your Comfortable Measure</h2>
+                <p>Open the <strong>Reading Comfort</strong> sheet from the top bar to tune font size, line height, and Serif or Sans-Serif letterforms. Whether you read on a compact handheld phone or an unfolded tablet, your settings are saved locally for your next session.</p>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val chapter2 = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+              <head><title>Chapter 2: Paper, Light, and Focus</title></head>
+              <body>
+                <h1>Chapter 2: Paper, Light, and Focus</h1>
+                <p>Different hours of the day call for different surfaces. Bright morning sunlight rewards crisp ivory light paper, while late afternoon reading feels gentler on <em>Warm Sepia</em>.</p>
+                <p>After dusk, switching to <strong>Dark</strong> or <strong>Pure Black (AMOLED)</strong> softens luminance while keeping ink contrast crisp. Combined with the built-in brightness slider, you can dim the reading canvas without leaving the book.</p>
+                <hr/>
+                <h2>Four Curated Paper Surfaces</h2>
+                <p>Try switching between Light, Warm Sepia, Dark, and Pure Black inside the Reading Comfort sheet—every heading, blockquote, and paragraph updates immediately.</p>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val chapter3 = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+              <head><title>Chapter 3: Notes in the Margin</title></head>
+              <body>
+                <h1>Chapter 3: Notes in the Margin</h1>
+                <p>Reading deeply is a conversation with the author. Bookmarking a chapter lets you return to a pivotal turning point in a single tap, while saving passage highlights and margin notes builds a personal commonplace book that stays private on your device.</p>
+                <blockquote>“A book marked with thoughtful notes becomes twice as valuable the second time you open its cover.”</blockquote>
+                <p>Tap the bookmark icon in the top bar to save this chapter, or open the Notes &amp; Highlights drawer to capture favorite passages with custom highlight colors.</p>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val coverPngBytes = renderSampleEpubCoverPng()
+
+        ZipOutputStream(FileOutputStream(outputFile)).use { zos ->
+            fun addTextEntry(path: String, content: String) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            addTextEntry("mimetype", "application/epub+zip")
+            addTextEntry("META-INF/container.xml", containerXml)
+            addTextEntry("OEBPS/content.opf", contentOpf)
+            addTextEntry("OEBPS/nav.xhtml", navXhtml)
+            addTextEntry("OEBPS/toc.ncx", tocNcx)
+            addTextEntry("OEBPS/chapter1.xhtml", chapter1)
+            addTextEntry("OEBPS/chapter2.xhtml", chapter2)
+            addTextEntry("OEBPS/chapter3.xhtml", chapter3)
+            if (coverPngBytes.isNotEmpty()) {
+                zos.putNextEntry(ZipEntry("OEBPS/images/cover.png"))
+                zos.write(coverPngBytes)
+                zos.closeEntry()
+            }
+        }
+    }
+
+    private fun renderSampleEpubCoverPng(): ByteArray {
+        return runCatching {
+            val w = 720
+            val h = 1040
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+
+            // Deep Forest Teal cloth-bound editorial cover palette
+            canvas.drawColor(Color.parseColor("#183A37"))
+            val spinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F2725") }
+            val spineGroove = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#25534F") }
+            val goldLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#DFBC78")
+                style = Paint.Style.STROKE
+                strokeWidth = 4f
+            }
+            val coralBand = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C86040") }
+
+            canvas.drawRect(0f, 0f, 48f, h.toFloat(), spinePaint)
+            canvas.drawRect(48f, 0f, 52f, h.toFloat(), spineGroove)
+            canvas.drawRoundRect(RectF(80f, 64f, w - 52f, h - 64f), 22f, 22f, goldLine)
+            canvas.drawRect(116f, 480f, 300f, 494f, coralBand)
+
+            val kicker = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#DFBC78")
+                textSize = 28f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                letterSpacing = 0.16f
+            }
+            canvas.drawText("FOLIO PRESS", 116f, 178f, kicker)
+
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#F8F4EB")
+                textSize = 74f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            }
+            canvas.drawText("The Craft of", 116f, 296f, titlePaint)
+            canvas.drawText("Offline", 116f, 378f, titlePaint)
+            canvas.drawText("Reading", 116f, 452f, titlePaint)
+
+            val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#B6D1CC")
+                textSize = 28f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+            }
+            canvas.drawText("Quiet typography, calm surfaces,", 116f, 560f, subtitlePaint)
+            canvas.drawText("and unhurried focus on paper.", 116f, 602f, subtitlePaint)
+
+            val authorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#DFBC78")
+                textSize = 32f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+            }
+            canvas.drawText("Folio Editorial Press", 116f, h - 130f, authorPaint)
+
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+            bmp.recycle()
+            out.toByteArray()
+        }.getOrDefault(ByteArray(0))
+    }
+
+    internal fun generateSampleMarkdown(outputFile: File) {
+        val md = """
+            # Folio Multi-Format Reader Notes
+
+            Welcome to **Folio's** pure-Kotlin offline Markdown reader. Every element below—from *italic emphasis* and ~~strikethrough~~ to tables and fenced code—renders with your active Material 3 palette.
+
+            ---
+
+            ## Supported Document Formats
+
+            | Format | Reader Mode | Highlights |
+            | --- | --- | --- |
+            | **PDF** | Studio & Book Sanctuary | High-DPI viewport tiles, ink & notes |
+            | **EPUB** | Distraction-Free Book Reader | TOC drawer, 4 paper themes, Serif/Sans |
+            | **DOCX** | Native XML Reader | Tables, headings, one-tap PDF export |
+            | **Markdown** | Styled Offline Renderer | Fenced code, quotes, pipe tables |
+            | **HTML / TXT** | Adaptive & Fast Readers | Theme CSS toggle & font customization |
+
+            > Good offline tools stay fast, calm, and completely under your control.
+
+            ### Code Block Example
+
+            ```kotlin
+            val reader = FolioReader(
+                offlineOnly = true,
+                paperTheme = ReaderPaperTheme.SEPIA
+            )
+            ```
+
+            ### Quick Checklist
+
+            - Open the **Books** tab for a calm PDF & EPUB reading sanctuary
+            - Tap any document to toggle the auto-hiding top bar
+            - Customize **Light**, **Warm Sepia**, **Dark**, or **Pure Black** paper themes
+        """.trimIndent()
+        outputFile.writeText(md, Charsets.UTF_8)
+    }
 }
+

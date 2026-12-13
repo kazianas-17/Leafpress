@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.example.domain.model.BookBookmark
+import com.example.domain.model.BookNoteHighlight
 import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import kotlinx.coroutines.flow.Flow
@@ -24,7 +26,34 @@ data class RecentDocumentEntity(
     val pageCount: Int,
     val sizeBytes: Long,
     val lastOpenedMillis: Long,
-    val isDemo: Boolean
+    val lastPageIndex: Int = 0,
+    val scrollFraction: Float = 0f,
+    val author: String? = null,
+    val coverImagePath: String? = null,
+    val lastChapterTitle: String? = null,
+    val isFavorite: Boolean = false,
+    val isDemo: Boolean = false
+)
+
+@Entity(tableName = "book_bookmarks")
+data class BookBookmarkEntity(
+    @PrimaryKey val id: String,
+    val documentUri: String,
+    val unitIndex: Int,
+    val scrollFraction: Float,
+    val label: String,
+    val createdAtMillis: Long
+)
+
+@Entity(tableName = "book_notes")
+data class BookNoteEntity(
+    @PrimaryKey val id: String,
+    val documentUri: String,
+    val unitIndex: Int,
+    val quotedText: String,
+    val noteText: String,
+    val colorArgb: Long,
+    val createdAtMillis: Long
 )
 
 fun RecentDocumentEntity.toDomain(): RecentDocument = RecentDocument(
@@ -36,6 +65,12 @@ fun RecentDocumentEntity.toDomain(): RecentDocument = RecentDocument(
     pageCount = pageCount,
     sizeBytes = sizeBytes,
     lastOpenedMillis = lastOpenedMillis,
+    lastPageIndex = lastPageIndex,
+    scrollFraction = scrollFraction,
+    author = author,
+    coverImagePath = coverImagePath,
+    lastChapterTitle = lastChapterTitle,
+    isFavorite = isFavorite,
     isDemo = isDemo
 )
 
@@ -48,7 +83,51 @@ fun RecentDocument.toEntity(): RecentDocumentEntity = RecentDocumentEntity(
     pageCount = pageCount,
     sizeBytes = sizeBytes,
     lastOpenedMillis = lastOpenedMillis,
+    lastPageIndex = lastPageIndex,
+    scrollFraction = scrollFraction,
+    author = author,
+    coverImagePath = coverImagePath,
+    lastChapterTitle = lastChapterTitle,
+    isFavorite = isFavorite,
     isDemo = isDemo
+)
+
+fun BookBookmarkEntity.toDomain(): BookBookmark = BookBookmark(
+    id = id,
+    documentUri = documentUri,
+    unitIndex = unitIndex,
+    scrollFraction = scrollFraction,
+    label = label,
+    createdAtMillis = createdAtMillis
+)
+
+fun BookBookmark.toEntity(): BookBookmarkEntity = BookBookmarkEntity(
+    id = id,
+    documentUri = documentUri,
+    unitIndex = unitIndex,
+    scrollFraction = scrollFraction,
+    label = label,
+    createdAtMillis = createdAtMillis
+)
+
+fun BookNoteEntity.toDomain(): BookNoteHighlight = BookNoteHighlight(
+    id = id,
+    documentUri = documentUri,
+    unitIndex = unitIndex,
+    quotedText = quotedText,
+    noteText = noteText,
+    colorArgb = colorArgb,
+    createdAtMillis = createdAtMillis
+)
+
+fun BookNoteHighlight.toEntity(): BookNoteEntity = BookNoteEntity(
+    id = id,
+    documentUri = documentUri,
+    unitIndex = unitIndex,
+    quotedText = quotedText,
+    noteText = noteText,
+    colorArgb = colorArgb,
+    createdAtMillis = createdAtMillis
 )
 
 @Dao
@@ -65,6 +144,43 @@ interface RecentDocumentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: RecentDocumentEntity)
 
+    @Query(
+        """
+        UPDATE recent_documents
+        SET lastPageIndex = :pageIndex,
+            scrollFraction = :scrollFraction,
+            lastChapterTitle = COALESCE(:chapterTitle, lastChapterTitle),
+            lastOpenedMillis = :timestamp
+        WHERE uriString = :uriString
+        """
+    )
+    suspend fun updateReadingProgress(
+        uriString: String,
+        pageIndex: Int,
+        scrollFraction: Float,
+        chapterTitle: String?,
+        timestamp: Long
+    )
+
+    @Query("UPDATE recent_documents SET isFavorite = :isFavorite WHERE id = :id")
+    suspend fun setFavorite(id: String, isFavorite: Boolean)
+
+    @Query(
+        """
+        UPDATE recent_documents
+        SET pageCount = :pageCount,
+            author = COALESCE(:author, author),
+            coverImagePath = COALESCE(:coverImagePath, coverImagePath)
+        WHERE uriString = :uriString
+        """
+    )
+    suspend fun updateBookMetadata(
+        uriString: String,
+        pageCount: Int,
+        author: String?,
+        coverImagePath: String?
+    )
+
     @Query("DELETE FROM recent_documents WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -72,13 +188,42 @@ interface RecentDocumentDao {
     suspend fun count(): Int
 }
 
+@Dao
+interface BookAnnotationsDao {
+    @Query("SELECT * FROM book_bookmarks WHERE documentUri = :documentUri ORDER BY unitIndex ASC, createdAtMillis DESC")
+    fun observeBookmarks(documentUri: String): Flow<List<BookBookmarkEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBookmark(entity: BookBookmarkEntity)
+
+    @Query("DELETE FROM book_bookmarks WHERE id = :id")
+    suspend fun deleteBookmark(id: String)
+
+    @Query("DELETE FROM book_bookmarks WHERE documentUri = :documentUri AND unitIndex = :unitIndex")
+    suspend fun deleteBookmarksAtUnit(documentUri: String, unitIndex: Int)
+
+    @Query("SELECT * FROM book_notes WHERE documentUri = :documentUri ORDER BY unitIndex ASC, createdAtMillis DESC")
+    fun observeNotes(documentUri: String): Flow<List<BookNoteEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNote(entity: BookNoteEntity)
+
+    @Query("DELETE FROM book_notes WHERE id = :id")
+    suspend fun deleteNote(id: String)
+}
+
 @Database(
-    entities = [RecentDocumentEntity::class],
-    version = 1,
+    entities = [
+        RecentDocumentEntity::class,
+        BookBookmarkEntity::class,
+        BookNoteEntity::class
+    ],
+    version = 3,
     exportSchema = false
 )
 abstract class FolioDatabase : RoomDatabase() {
     abstract fun recentDocumentDao(): RecentDocumentDao
+    abstract fun bookAnnotationsDao(): BookAnnotationsDao
 
     companion object {
         @Volatile
@@ -90,7 +235,10 @@ abstract class FolioDatabase : RoomDatabase() {
                     context.applicationContext,
                     FolioDatabase::class.java,
                     "folio_recent_db"
-                ).build().also { instance = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

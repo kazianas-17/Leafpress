@@ -1,5 +1,6 @@
 package com.example.ui.tools
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +48,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -59,9 +62,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.domain.model.CombinePageSize
-import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import com.example.domain.model.SplitMode
+import com.example.ui.components.DocumentTopBar
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,9 +72,12 @@ fun MergeScreen(
     uiState: ToolsUiState,
     recentPdfs: List<RecentDocument>,
     viewModel: ToolsViewModel,
+    onBack: () -> Unit,
     onOpenDocument: (RecentDocument) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    BackHandler(enabled = true) { onBack() }
+
     val pickPdfsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -84,28 +90,35 @@ fun MergeScreen(
         if (uri != null) viewModel.executeMerge(destinationSafUri = uri)
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            DocumentTopBar(
+                title = stringResource(R.string.merge_title),
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .align(Alignment.TopCenter)
-                .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(innerPadding)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.merge_title),
-                        style = MaterialTheme.typography.headlineMedium
-                    )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
                     Text(
                         text = "Queue 2 or more PDFs, arrange their order, and join them cleanly offline.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
 
             item {
                 Row(
@@ -288,6 +301,7 @@ fun MergeScreen(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -298,37 +312,47 @@ fun SplitScreen(
     uiState: ToolsUiState,
     recentPdfs: List<RecentDocument>,
     viewModel: ToolsViewModel,
+    onBack: () -> Unit,
     onOpenDocument: (RecentDocument) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    BackHandler(enabled = true) { onBack() }
+
     val pickPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.selectSplitUri(uri)
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            DocumentTopBar(
+                title = stringResource(R.string.split_title),
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .align(Alignment.TopCenter)
-                .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(innerPadding)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.split_title),
-                        style = MaterialTheme.typography.headlineMedium
-                    )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
                     Text(
                         text = "Extract custom page ranges, split every N pages, or burst into individual pages.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
 
             item {
                 FilledTonalButton(
@@ -491,6 +515,7 @@ fun SplitScreen(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -501,9 +526,12 @@ fun CombineScreen(
     uiState: ToolsUiState,
     recentPdfs: List<RecentDocument>,
     viewModel: ToolsViewModel,
+    onBack: () -> Unit,
     onOpenDocument: (RecentDocument) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    BackHandler(enabled = true) { onBack() }
+
     // Zero-permission Android Photo Picker for images (Play Policy compliant)
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
@@ -523,28 +551,35 @@ fun CombineScreen(
         if (uri != null) viewModel.executeCombine(destinationSafUri = uri)
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            DocumentTopBar(
+                title = stringResource(R.string.combine_title),
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .align(Alignment.TopCenter)
-                .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(innerPadding)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.combine_title),
-                        style = MaterialTheme.typography.headlineMedium
-                    )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
                     Text(
                         text = "Mix photos (JPG/PNG/WebP) and PDFs into a single unified PDF with custom page sizing.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
 
             item {
                 Row(
@@ -756,6 +791,7 @@ fun CombineScreen(
                         onOpen = { onOpenDocument(doc) }
                     )
                 }
+            }
             }
         }
     }

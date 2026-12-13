@@ -4,12 +4,20 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -38,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,9 +65,10 @@ import com.example.R
 import com.example.data.docx.DocxThemeTokens
 import com.example.domain.model.RecentDocument
 import com.example.ui.components.DocumentTopBar
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun DocxViewerScreen(
     viewModel: DocxViewerViewModel,
@@ -69,6 +80,11 @@ fun DocxViewerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val colorScheme = MaterialTheme.colorScheme
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // Auto-hiding reading chrome: starts visible, auto-hides after 2.5s, hides on scroll down,
+    // shows on scroll up, and toggles on single tap.
+    var isTopBarVisible by remember { mutableStateOf(true) }
+    var autoHideTrigger by remember { mutableIntStateOf(0) }
 
     val tokens = remember(colorScheme) {
         DocxThemeTokens(
@@ -82,6 +98,13 @@ fun DocxViewerScreen(
 
     LaunchedEffect(tokens) {
         viewModel.loadWithTheme(tokens)
+    }
+
+    LaunchedEffect(uiState.isLoading, autoHideTrigger) {
+        if (!uiState.isLoading && uiState.errorMessage == null && isTopBarVisible) {
+            delay(2500L)
+            isTopBarVisible = false
+        }
     }
 
     val savePdfToDeviceLauncher = rememberLauncherForActivityResult(
@@ -111,30 +134,6 @@ fun DocxViewerScreen(
     }
 
     Scaffold(
-        topBar = {
-            DocumentTopBar(
-                title = uiState.displayName,
-                onBack = onBack,
-                actions = {
-                    IconButton(
-                        onClick = {
-                            val wv = webViewRef ?: return@IconButton
-                            val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
-                            val jobName = uiState.displayName.removeSuffix(".docx") + "_Folio"
-                            val adapter = wv.createPrintDocumentAdapter(jobName)
-                            printManager?.print(jobName, adapter, PrintAttributes.Builder().build())
-                        },
-                        enabled = !uiState.isLoading && webViewRef != null,
-                        modifier = Modifier.testTag("docx_print_pdf_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Print,
-                            contentDescription = "Print or Save via System PDF"
-                        )
-                    }
-                }
-            )
-        },
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -146,6 +145,7 @@ fun DocxViewerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
                 .padding(innerPadding)
         ) {
             when {
@@ -166,8 +166,19 @@ fun DocxViewerScreen(
                     AndroidView(
                         modifier = Modifier
                             .fillMaxSize()
+                            .statusBarsPadding()
                             .testTag("docx_webview"),
                         factory = { ctx ->
+                            val tapDetector = GestureDetector(
+                                ctx,
+                                object : GestureDetector.SimpleOnGestureListener() {
+                                    override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                                        isTopBarVisible = !isTopBarVisible
+                                        if (isTopBarVisible) autoHideTrigger++
+                                        return false
+                                    }
+                                }
+                            )
                             WebView(ctx).apply {
                                 // Strictly sandboxed offline WebView: JS disabled, network disabled, file access disabled
                                 settings.javaScriptEnabled = false
@@ -180,6 +191,21 @@ fun DocxViewerScreen(
                                 settings.useWideViewPort = false
                                 settings.loadWithOverviewMode = true
                                 setBackgroundColor(colorScheme.surface.toArgb())
+                                setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                                    val delta = scrollY - oldScrollY
+                                    if (delta > 16 && isTopBarVisible) {
+                                        isTopBarVisible = false
+                                    } else if (delta < -16 && !isTopBarVisible) {
+                                        isTopBarVisible = true
+                                        autoHideTrigger++
+                                    } else if (scrollY <= 8 && !isTopBarVisible) {
+                                        isTopBarVisible = true
+                                    }
+                                }
+                                setOnTouchListener { _, event ->
+                                    tapDetector.onTouchEvent(event)
+                                    false
+                                }
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
@@ -207,15 +233,66 @@ fun DocxViewerScreen(
                 }
             }
 
-            // Floating Export Toolbar above navigationBars
-            if (!uiState.isLoading && uiState.errorMessage == null) {
+            // Auto-hiding expressive TopAppBar overlay
+            AnimatedVisibility(
+                visible = isTopBarVisible || uiState.isLoading || uiState.errorMessage != null,
+                enter = slideInVertically(
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+                ) { -it } + fadeIn(
+                    animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()
+                ),
+                exit = slideOutVertically(
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+                ) { -it } + fadeOut(
+                    animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()
+                ),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                DocumentTopBar(
+                    title = uiState.displayName,
+                    onBack = onBack,
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                val wv = webViewRef ?: return@IconButton
+                                val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                                val jobName = uiState.displayName.substringBeforeLast('.') + "_Folio"
+                                val adapter = wv.createPrintDocumentAdapter(jobName)
+                                printManager?.print(jobName, adapter, PrintAttributes.Builder().build())
+                            },
+                            enabled = !uiState.isLoading && webViewRef != null,
+                            modifier = Modifier.testTag("docx_print_pdf_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Print,
+                                contentDescription = "Print or Save via System PDF"
+                            )
+                        }
+                    }
+                )
+            }
+
+            // Floating Export Toolbar above navigationBars (tracks reading chrome visibility)
+            AnimatedVisibility(
+                visible = !uiState.isLoading && uiState.errorMessage == null && isTopBarVisible,
+                enter = slideInVertically(
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+                ) { it } + fadeIn(
+                    animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()
+                ),
+                exit = slideOutVertically(
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+                ) { it } + fadeOut(
+                    animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp)
+            ) {
                 HorizontalFloatingToolbar(
                     expanded = true,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 12.dp)
-                        .testTag("docx_floating_toolbar")
+                    modifier = Modifier.testTag("docx_floating_toolbar")
                 ) {
                     FilledTonalButton(
                         onClick = { viewModel.exportToPdf(destinationSafUri = null) },
@@ -237,7 +314,7 @@ fun DocxViewerScreen(
                     Spacer(Modifier.width(4.dp))
                     IconButton(
                         onClick = {
-                            val suggested = uiState.displayName.removeSuffix(".docx").removeSuffix(".DOCX") + ".pdf"
+                            val suggested = uiState.displayName.substringBeforeLast('.') + ".pdf"
                             savePdfToDeviceLauncher.launch(suggested)
                         },
                         enabled = !uiState.isExporting,
