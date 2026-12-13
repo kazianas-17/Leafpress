@@ -99,11 +99,11 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 ## Screenshots
 
 <!-- Add your app screenshots to a `screenshots/` folder in your repo and uncomment below -->
-<!--
-| Home | Books Sanctuary | EPUB Reader | PDF Tools |
+
+| Home | Books Sanctuary | PDF Tools |
 | :---: | :---: | :---: | :---: |
-| ![Home](screenshots/home.png) | ![Books](screenshots/books.png) | ![EPUB](screenshots/epub.png) | ![Tools](screenshots/tools.png) |
--->
+| ![Home](screenshots/home.png) | ![Books](screenshots/books.png) | ![Tools](screenshots/tools.png) |
+
 
 ---
 
