@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 108 108" fill="none">
+  <defs>
+    <radialGradient id="leafpressBg" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(50 42) rotate(90) scale(78)">
+      <stop offset="0" stop-color="#164431" />
+      <stop offset="0.52" stop-color="#123728" />
+      <stop offset="1" stop-color="#0B2219" />
+    </radialGradient>
+  </defs>
+
+  <!-- Deep botanical forest green rounded-square icon backdrop -->
+  <rect x="2" y="2" width="104" height="104" rx="24" fill="url(#leafpressBg)" stroke="#235740" stroke-width="1.5" />
+
+  <!-- Leafpress open book & sweeping emerald leaf mark -->
+  <g transform="translate(54 54) scale(1.16) translate(-54 -54)">
+    <!-- Layered page edges beneath the open book -->
+    <path d="M54,80.5 C45.5,76.3 35.5,75.8 26.5,78.4 L26.5,60.2 C35.5,57.6 45.5,58.6 54,63.6 C62.5,58.6 72.5,57.6 81.5,60.2 L81.5,78.4 C72.5,75.8 62.5,76.3 54,80.5 Z" fill="#D9CBB2" />
+
+    <!-- Open book left page -->
+    <path d="M52.8,76.8 C45.2,72.8 36.2,72.4 28.5,74.8 L28.5,57.6 C36.2,55.2 45.2,56.2 52.8,61.2 Z" fill="#F5EFE2" />
+
+    <!-- Open book right page -->
+    <path d="M55.2,76.8 C62.8,72.8 71.8,72.4 79.5,74.8 L79.5,57.6 C71.8,55.2 62.8,56.2 55.2,61.2 Z" fill="#F5EFE2" />
+
+    <!-- Subtle spine crease accent -->
+    <path d="M52.8,76.8 L54,79.2 L55.2,76.8 L55.2,61.2 L54,62.6 L52.8,61.2 Z" fill="#BFA98B" />
+
+    <!-- Sweeping emerald botanical leaf -->
+    <path d="M53.2,63.6 C38.8,55.2 37.8,36.8 61.6,26.8 C70.8,41.6 67.2,56.8 54.8,63.6 Z" fill="#4CAF7D" />
+
+    <!-- Subtle shaded right lobe -->
+    <path d="M54.0,63.6 C53.5,51.2 56.0,39.8 61.6,26.8 C70.8,41.6 67.2,56.8 54.8,63.6 Z" fill="#3D9669" />
+
+    <!-- Sage highlight central & lateral veins -->
+    <path d="M54.0,62.8 C53.6,51.2 56.0,40.4 60.4,30.8" stroke="#A5E6BA" stroke-width="2.0" stroke-linecap="round" />
+    <path d="M54.4,50.5 C50.8,47.8 48.0,44.8 46.8,42.2" stroke="#A5E6BA" stroke-width="1.45" stroke-linecap="round" />
+    <path d="M55.6,45.6 C59.0,43.2 61.8,40.8 63.4,38.4" stroke="#A5E6BA" stroke-width="1.45" stroke-linecap="round" />
+  </g>
+</svg>
