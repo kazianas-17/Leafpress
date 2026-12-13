@@ -67,12 +67,11 @@ Most mobile PDF apps bury simple tasks behind subscriptions, trackers, cloud upl
 
 ### Distraction-Free Books Sanctuary
 - **Dedicated Books tab:** A quiet reading space strictly for **EPUB** and **PDF** books—completely free of PDF editing tools and clutter.
-- **Immersive reading controls:** Auto-hiding top bar, native EPUB cover page viewing, chapter navigation drawer (locked against accidental scroll swipes), bookmarks, highlights, and saved reading progress.
+- **Immersive reading controls:**  Chapter navigation drawer, bookmarks, highlights, and saved reading progress.
 - **Reading Comfort themes:** Switch instantly between **Light**, **Warm Sepia**, **Dark**, and **Pure Black (AMOLED)**, plus customizable typography and spacing for EPUBs.
 
 ### Multi-Format Viewer & Instant Quick Preview
 - **Wide format support:** Open and read **PDF**, **EPUB**, **DOCX**, **Markdown (`.md`)**, **HTML**, and **Plain Text (`.txt`)** natively.
-- **Crisp high-DPI PDF zoom:** Smooth 2D pinch-to-zoom and panning with sharp re-rendering for fine text and dense tables.
 - **Quick Preview from other apps:** Open documents directly from WhatsApp, Gmail, or your file manager in a fast, zoomable preview—then tap **⋮ → Open in Leafpress** whenever you want to import and keep them.
 
 ### Material 3 Expressive & Deep Theming
