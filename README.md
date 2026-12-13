@@ -1,16 +1,47 @@
 <div align="center">
+  <img src="assets/leafpress-icon.svg" alt="Leafpress Icon" width="128" height="128" />
 
-# Leafpress
+  <h1>Leafpress</h1>
 
-**A lightweight, zero-ads, 100% offline Android PDF toolkit & distraction-free e-book reader built with Kotlin, Jetpack Compose, and Material 3 Expressive.**
+  <h3>Free, open-source, zero-ads PDF toolkit and distraction-free e-book reader for Android.</h3>
 
-[![Latest Release](https://img.shields.io/github/v/release/kazianas-17/Leafpress?style=for-the-badge&color=4CAF7D)](https://github.com/kazianas-17/Leafpress/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/kazianas-17/Leafpress/releases)
-[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Zero Ads](https://img.shields.io/badge/Ads-Zero-2E7D32?style=for-the-badge)](#privacy-first--zero-ads)
-[![Offline](https://img.shields.io/badge/100%25-Offline-123728?style=for-the-badge)](#privacy-first--zero-ads)
+  <p>
+    Merge, split, crop, organize, and annotate PDFs, or settle into a quiet reading sanctuary for EPUB, PDF, DOCX, Markdown, HTML, and TXT.<br />
+    Zero ads, zero accounts, 100% offline: everything stays on your phone.
+  </p>
 
+  <br />
+
+  <p>
+    <a href="https://github.com/kazianas-17/Leafpress/releases/latest">
+      <img src="https://img.shields.io/badge/DOWNLOAD-LEAFPRESS-4CAF7D?style=for-the-badge&logo=android&logoColor=white" alt="Download Leafpress" />
+    </a>
+    <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/kazianas-17/Leafpress">
+      <img src="https://img.shields.io/badge/ADD%20TO-OBTAINIUM-2E7D32?style=for-the-badge" alt="Add to Obtainium" />
+    </a>
+    <a href="https://github.com/kazianas-17/Leafpress/issues">
+      <img src="https://img.shields.io/badge/REPORT-AN%20ISSUE-E11D48?style=for-the-badge&logo=github&logoColor=white" alt="Report an Issue" />
+    </a>
+  </p>
+
+  <p>
+    <a href="https://github.com/kazianas-17/Leafpress/releases">All releases</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#download--installation">Download</a> ·
+    <a href="#building-from-source">Build from source</a>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/github/stars/kazianas-17/Leafpress?style=flat&color=f59e0b" alt="GitHub Stars" />
+    <img src="https://img.shields.io/github/forks/kazianas-17/Leafpress?style=flat&color=38bdf8" alt="GitHub Forks" />
+    <img src="https://img.shields.io/github/v/release/kazianas-17/Leafpress?style=flat&label=latest%20release&color=0284c7" alt="Latest Release" />
+    <img src="https://img.shields.io/github/downloads/kazianas-17/Leafpress/total?style=flat&label=downloads&color=a855f7" alt="Total Downloads" />
+    <img src="https://img.shields.io/github/license/kazianas-17/Leafpress?style=flat&color=22c55e" alt="License" />
+    <img src="https://img.shields.io/badge/ads-zero-16a34a?style=flat" alt="Zero Ads" />
+    <img src="https://img.shields.io/badge/Android-M3%20Expressive-3DDC84?style=flat&logo=android&logoColor=white" alt="Android M3 Expressive" />
+  </p>
 </div>
+
 
 ---
 
