@@ -141,4 +141,5 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 ## License
 
-Licensed under the GNU General Public License v3.0 — see the LICENSE file for details.
+Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for details.
+
