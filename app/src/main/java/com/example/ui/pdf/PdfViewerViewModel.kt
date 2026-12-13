@@ -117,25 +117,6 @@ class PdfViewerViewModel(
         )
     }
 
-    suspend fun renderZoomedTile(
-        pageIndex: Int,
-        regionLeft: Float,
-        regionTop: Float,
-        regionRight: Float,
-        regionBottom: Float,
-        targetWidthPx: Int,
-        targetHeightPx: Int
-    ) = renderEngine.renderZoomedTile(
-        uriString = _uiState.value.uriString,
-        pageIndex = pageIndex,
-        regionLeft = regionLeft,
-        regionTop = regionTop,
-        regionRight = regionRight,
-        regionBottom = regionBottom,
-        targetWidthPx = targetWidthPx,
-        targetHeightPx = targetHeightPx
-    )
-
     fun updateCurrentPage(pageIndex: Int) {
         if (pageIndex != _uiState.value.currentPageIndex) {
             _uiState.update { it.copy(currentPageIndex = pageIndex) }

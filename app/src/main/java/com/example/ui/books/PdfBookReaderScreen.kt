@@ -1,6 +1,5 @@
 package com.example.ui.books
 
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,36 +9,26 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,13 +66,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,45 +76,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.pdf.PdfHighDpiTile
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.ReaderPreferencesRepository
 import com.example.domain.model.AnnotationTool
 import com.example.domain.model.NormalizedPoint
 import com.example.domain.model.ReaderPaperTheme
-import com.example.domain.model.StrokeAnnotation
 import com.example.domain.model.TextNoteAnnotation
 import com.example.ui.components.SaveSplitButton
 import com.example.ui.components.UnsavedChangesDialog
+import com.example.ui.components.ZoomablePdfViewer
 import com.example.ui.pdf.PdfViewerViewModel
 import com.example.ui.theme.HighlightCoral
 import com.example.ui.theme.HighlightLavender
@@ -141,10 +114,7 @@ import com.example.ui.theme.InkCobalt
 import com.example.ui.theme.InkCrimson
 import com.example.ui.theme.InkForest
 import com.example.ui.theme.InkPlum
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private val SepiaPaperColorMatrix = ColorMatrix(
@@ -177,7 +147,7 @@ private val PureBlackColorMatrix = ColorMatrix(
 /**
  * Distraction-free PDF Book Reader opened exclusively from Folio's Books tab.
  *
- * Allows reading, 2D zooming with high-DPI viewport tiles, bookmarking pages, adding passage notes
+ * Allows reading, 2D aspect-ratio-locked zooming, bookmarking pages, adding passage notes
  * or ink/highlight annotations, and customizing 4 Paper Themes + Brightness via Reading Comfort.
  * Strictly EXCLUDES all PDF studio utility tools (no Merge, Split, Organize, Crop, or Combine).
  */
@@ -206,15 +176,8 @@ fun PdfBookReaderScreen(
     var showAnnotationsSheet by remember { mutableStateOf(false) }
     var pendingTextTap by remember { mutableStateOf<Triple<Int, Float, Float>?>(null) }
 
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffsetX by remember { mutableFloatStateOf(0f) }
-    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
-    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
-
+    // Top bar toggles reliably on single tap at any zoom level and never hides merely because zoomScale > 1f
     var isTopBarVisible by remember { mutableStateOf(true) }
-    var autoHideTrigger by remember { mutableIntStateOf(0) }
-
-    val highDpiTiles = remember { mutableStateMapOf<Int, PdfHighDpiTile>() }
 
     ApplyReadingBrightnessEffect(comfort.brightness)
     ApplyReaderSystemBarsEffect(comfort.paperTheme)
@@ -234,13 +197,6 @@ fun PdfBookReaderScreen(
     }
     BackHandler(enabled = true, onBack = handleBackNavigation)
 
-    val visiblePageIndex by remember {
-        derivedStateOf { listState.firstVisibleItemIndex }
-    }
-    LaunchedEffect(visiblePageIndex) {
-        viewModel.updateCurrentPage(visiblePageIndex)
-    }
-
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage
         if (msg != null) {
@@ -249,32 +205,9 @@ fun PdfBookReaderScreen(
         }
     }
 
-    LaunchedEffect(uiState.isLoading, uiState.isEditMode, autoHideTrigger, showComfortSheet, showAnnotationsSheet) {
+    LaunchedEffect(uiState.isEditMode) {
         if (uiState.isEditMode) {
             isTopBarVisible = true
-            return@LaunchedEffect
-        }
-        if (!uiState.isLoading && isTopBarVisible && !showComfortSheet && !showAnnotationsSheet) {
-            delay(2500L)
-            if (!uiState.isEditMode && !showComfortSheet && !showAnnotationsSheet) {
-                isTopBarVisible = false
-            }
-        }
-    }
-
-    val nestedScrollConnection = remember(uiState.isEditMode) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!uiState.isEditMode && zoomScale <= 1.02f) {
-                    if (available.y < -14f && isTopBarVisible) {
-                        isTopBarVisible = false
-                    } else if (available.y > 14f && !isTopBarVisible) {
-                        isTopBarVisible = true
-                        autoHideTrigger++
-                    }
-                }
-                return Offset.Zero
-            }
         }
     }
 
@@ -306,6 +239,9 @@ fun PdfBookReaderScreen(
     }
 
     val isCurrentPageBookmarked = bookmarks.any { it.unitIndex == uiState.currentPageIndex }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val isDrawingActive = uiState.isEditMode &&
+        (uiState.activeTool == AnnotationTool.INK || uiState.activeTool == AnnotationTool.HIGHLIGHT)
 
     Scaffold(
         snackbarHost = {
@@ -337,404 +273,156 @@ fun PdfBookReaderScreen(
                     )
                 }
                 else -> {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val density = LocalDensity.current
-                        val viewportWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                        val viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                        val basePageWidthDp = (maxWidth - 24.dp).coerceAtLeast(120.dp)
-                        val basePageWidthPx = with(density) { basePageWidthDp.toPx() }
-                        val baseRenderWidthPx = (viewportWidthPx * 1.5f).roundToInt().coerceIn(720, 2200)
-
-                        fun clampPanX(rawX: Float, scale: Float): Float {
-                            val maxPan = ((basePageWidthPx * scale) - viewportWidthPx).coerceAtLeast(0f) / 2f
-                            return rawX.coerceIn(-maxPan, maxPan)
-                        }
-
-                        // Debounced 150ms high-DPI viewport tile rendering when zoomed in
-                        LaunchedEffect(
-                            uiState.uriString,
-                            uiState.documentVersion,
-                            zoomScale,
-                            panOffsetX,
-                            listState.firstVisibleItemIndex,
-                            listState.firstVisibleItemScrollOffset,
-                            uiState.pages
-                        ) {
-                            if (zoomScale <= 1.2f) {
-                                highDpiTiles.clear()
-                                return@LaunchedEffect
+                    ZoomablePdfViewer(
+                        docKey = uiState.docKey,
+                        documentVersion = uiState.documentVersion,
+                        pages = uiState.pages,
+                        renderPage = { pageIndex, targetWidthPx ->
+                            viewModel.renderPage(pageIndex, targetWidthPx)
+                        },
+                        listState = listState,
+                        topContentPadding = statusTop + 72.dp,
+                        bottomContentPadding = if (uiState.isEditMode) 160.dp else 72.dp,
+                        bottomPillPadding = if (uiState.isEditMode) 128.dp else 16.dp,
+                        pageColorFilter = pageColorFilter,
+                        pagePlaceholderBackground = Color.White,
+                        gesturesDisabled = isDrawingActive,
+                        disableTapGestures = uiState.isEditMode && uiState.activeTool == AnnotationTool.TEXT,
+                        listTestTag = "pdf_book_reader_list",
+                        pagePillTestTag = "pdf_book_page_pill",
+                        onCurrentPageChanged = { viewModel.updateCurrentPage(it) },
+                        onSingleTap = {
+                            if (!uiState.isEditMode) {
+                                isTopBarVisible = !isTopBarVisible
                             }
-                            delay(150L)
-
-                            val visibleItems = listState.layoutInfo.visibleItemsInfo
-                            val viewportStartY = listState.layoutInfo.viewportStartOffset.toFloat()
-                            val viewportEndY = listState.layoutInfo.viewportEndOffset.toFloat()
-                            highDpiTiles.keys.retainAll(visibleItems.map { it.index }.toSet())
-
-                            for (itemInfo in visibleItems) {
-                                val pageIndex = itemInfo.index
-                                val meta = uiState.pages.getOrNull(pageIndex) ?: continue
-                                val scaledW = basePageWidthPx * zoomScale
-                                val scaledH = (basePageWidthPx / meta.aspectRatio) * zoomScale
-                                if (scaledW <= 1f || scaledH <= 1f) continue
-
-                                val pageLeft = (viewportWidthPx - scaledW) / 2f + panOffsetX
-                                val pageTop = itemInfo.offset.toFloat()
-
-                                val visLeft = (0f - pageLeft).coerceIn(0f, scaledW)
-                                val visRight = (viewportWidthPx - pageLeft).coerceIn(0f, scaledW)
-                                val visTop = (viewportStartY - pageTop).coerceIn(0f, scaledH)
-                                val visBottom = (viewportEndY - pageTop).coerceIn(0f, scaledH)
-
-                                val visW = visRight - visLeft
-                                val visH = visBottom - visTop
-                                if (visW < 8f || visH < 8f) continue
-
-                                val tile = viewModel.renderZoomedTile(
-                                    pageIndex = pageIndex,
-                                    regionLeft = visLeft / scaledW,
-                                    regionTop = visTop / scaledH,
-                                    regionRight = visRight / scaledW,
-                                    regionBottom = visBottom / scaledH,
-                                    targetWidthPx = visW.roundToInt(),
-                                    targetHeightPx = visH.roundToInt()
-                                )
-                                if (tile != null) {
-                                    highDpiTiles[pageIndex] = tile
-                                }
+                        },
+                        pageOverlay = { pageMeta, scaledWidthPx, scaledHeightPx ->
+                            val pageIndex = pageMeta.pageIndex
+                            val pageStrokes = remember(uiState.annotations.strokes, pageIndex) {
+                                uiState.annotations.strokes.filter { it.pageIndex == pageIndex }
                             }
-                        }
-
-                        val isDrawingActive = uiState.isEditMode && uiState.activeTool != AnnotationTool.NONE
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .nestedScroll(nestedScrollConnection)
-                                .pointerInput(isDrawingActive, basePageWidthPx, viewportWidthPx, viewportHeightPx) {
-                                    if (isDrawingActive) return@pointerInput
-                                    awaitEachGesture {
-                                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                                        val downTime = System.currentTimeMillis()
-                                        val downPos = firstDown.position
-                                        var totalDrag = Offset.Zero
-                                        var multiTouchUsed = false
-
-                                        do {
-                                            val event = awaitPointerEvent()
-                                            val pressedCount = event.changes.count { it.pressed }
-
-                                            if (pressedCount >= 2) {
-                                                multiTouchUsed = true
-                                                val zoomDelta = event.calculateZoom()
-                                                val panDelta = event.calculatePan()
-                                                val centroid = event.calculateCentroid(useCurrent = true)
-                                                if (zoomDelta != 1f || panDelta != Offset.Zero) {
-                                                    val oldScale = zoomScale
-                                                    val newScale = (oldScale * zoomDelta).coerceIn(1f, 5f)
-                                                    val ratio = if (oldScale > 0f) newScale / oldScale else 1f
-                                                    val cx = centroid.x - (viewportWidthPx / 2f)
-                                                    val nextPanX = cx * (1f - ratio) + panOffsetX * ratio + panDelta.x
-                                                    zoomScale = newScale
-                                                    panOffsetX = if (newScale <= 1.01f) 0f else clampPanX(nextPanX, newScale)
-
-                                                    val yShift = (centroid.y - viewportHeightPx * 0.25f) * (ratio - 1f)
-                                                    val scrollDy = yShift - panDelta.y
-                                                    if (abs(scrollDy) > 0.5f) {
-                                                        scope.launch { listState.scrollBy(scrollDy) }
-                                                    }
-                                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                                }
-                                            } else if (pressedCount == 1 && zoomScale > 1.02f) {
-                                                val change = event.changes.firstOrNull { it.pressed }
-                                                if (change != null && change.positionChanged()) {
-                                                    val delta = change.position - change.previousPosition
-                                                    totalDrag += delta
-                                                    panOffsetX = clampPanX(panOffsetX + delta.x, zoomScale)
-                                                    if (abs(delta.y) > 0.5f) {
-                                                        scope.launch { listState.scrollBy(-delta.y) }
-                                                        if (delta.y < -14f && isTopBarVisible) {
-                                                            isTopBarVisible = false
-                                                        } else if (delta.y > 14f && !isTopBarVisible) {
-                                                            isTopBarVisible = true
-                                                            autoHideTrigger++
-                                                        }
-                                                    }
-                                                    change.consume()
-                                                }
-                                            } else if (pressedCount == 1) {
-                                                val change = event.changes.firstOrNull { it.pressed }
-                                                if (change != null) {
-                                                    totalDrag += (change.position - change.previousPosition)
-                                                }
-                                            }
-                                        } while (event.changes.any { it.pressed })
-
-                                        val upDuration = System.currentTimeMillis() - downTime
-                                        val moved = hypot(totalDrag.x, totalDrag.y)
-                                        if (!multiTouchUsed && upDuration < 260L && moved < 24f) {
-                                            val sinceLast = downTime - lastTapTimeMs
-                                            val tapDist = hypot(downPos.x - lastTapPos.x, downPos.y - lastTapPos.y)
-                                            if (sinceLast in 1..300L && tapDist < 90f) {
-                                                if (zoomScale > 1.15f) {
-                                                    zoomScale = 1f
-                                                    panOffsetX = 0f
-                                                } else {
-                                                    val target = 2.5f
-                                                    val ratio = target / zoomScale
-                                                    val tx = downPos.x - (viewportWidthPx / 2f)
-                                                    zoomScale = target
-                                                    panOffsetX = clampPanX(tx * (1f - ratio), target)
-                                                    val yShift = (downPos.y - viewportHeightPx * 0.25f) * (ratio - 1f)
-                                                    if (abs(yShift) > 1f) {
-                                                        scope.launch { listState.scrollBy(yShift) }
-                                                    }
-                                                }
-                                                lastTapTimeMs = 0L
-                                            } else {
-                                                lastTapTimeMs = downTime
-                                                lastTapPos = downPos
-                                                isTopBarVisible = !isTopBarVisible
-                                                if (isTopBarVisible) autoHideTrigger++
-                                            }
-                                        }
-                                    }
-                                }
-                        ) {
-                            val bottomPadDp = with(density) {
-                                ((if (uiState.isEditMode) 140.dp else 72.dp).toPx() +
-                                    viewportHeightPx * 0.15f * (zoomScale - 1f)).toDp()
+                            val pageNotes = remember(uiState.annotations.textNotes, pageIndex) {
+                                uiState.annotations.textNotes.filter { it.pageIndex == pageIndex }
                             }
+                            val activeStrokePoints = remember(pageIndex) { mutableStateListOf<NormalizedPoint>() }
+                            val isHighlightTool = uiState.activeTool == AnnotationTool.HIGHLIGHT
+                            val currentStrokeColorArgb = if (isHighlightTool) uiState.highlightColorArgb else uiState.inkColorArgb
+                            val currentStrokeWidthFrac = if (isHighlightTool) uiState.highlightWidthFraction else uiState.inkWidthFraction
 
-                            LazyColumn(
-                                state = listState,
-                                userScrollEnabled = !isDrawingActive && zoomScale <= 1.02f,
-                                contentPadding = PaddingValues(top = 76.dp, bottom = bottomPadDp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                            // Reading Highlighter & Ink Stroke Overlay
+                            Canvas(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .testTag("pdf_book_reader_list")
-                            ) {
-                                items(count = uiState.pages.size, key = { it }) { pageIndex ->
-                                    val meta = uiState.pages[pageIndex]
-                                    val scaledHeightDp = (basePageWidthDp / meta.aspectRatio) * zoomScale
-                                    var baseBitmap by remember(uiState.uriString, uiState.documentVersion, pageIndex, baseRenderWidthPx) {
-                                        mutableStateOf<Bitmap?>(null)
-                                    }
-                                    LaunchedEffect(uiState.uriString, uiState.documentVersion, pageIndex, baseRenderWidthPx) {
-                                        baseBitmap = viewModel.renderPage(pageIndex, baseRenderWidthPx)
-                                    }
-
-                                    val pageStrokes = remember(uiState.annotations.strokes, pageIndex) {
-                                        uiState.annotations.strokes.filter { it.pageIndex == pageIndex }
-                                    }
-                                    val pageNotes = remember(uiState.annotations.textNotes, pageIndex) {
-                                        uiState.annotations.textNotes.filter { it.pageIndex == pageIndex }
-                                    }
-                                    val activeStrokePoints = remember(pageIndex) { mutableStateListOf<NormalizedPoint>() }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(scaledHeightDp),
-                                        contentAlignment = Alignment.Center
+                                    .pointerInput(
+                                        uiState.isEditMode,
+                                        uiState.activeTool,
+                                        currentStrokeColorArgb,
+                                        currentStrokeWidthFrac
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(basePageWidthDp * zoomScale)
-                                                .height(scaledHeightDp)
-                                                .graphicsLayer { translationX = panOffsetX }
-                                                .shadow(4.dp, RoundedCornerShape(6.dp))
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(Color.White)
-                                        ) {
-                                            val bmp = baseBitmap
-                                            if (bmp != null && !bmp.isRecycled) {
-                                                Image(
-                                                    bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = "Book page ${pageIndex + 1}",
-                                                    contentScale = ContentScale.FillBounds,
-                                                    colorFilter = pageColorFilter,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier
-                                                        .size(28.dp)
-                                                        .align(Alignment.Center),
-                                                    strokeWidth = 2.5.dp
-                                                )
-                                            }
-
-                                            // High-DPI zoomed viewport tile overlay
-                                            val tile = highDpiTiles[pageIndex]
-                                            if (zoomScale > 1.2f && tile != null && !tile.bitmap.isRecycled) {
-                                                val scaledW = basePageWidthPx * zoomScale
-                                                val scaledH = (basePageWidthPx / meta.aspectRatio) * zoomScale
-                                                val tLeft = (tile.regionLeft * scaledW).roundToInt()
-                                                val tTop = (tile.regionTop * scaledH).roundToInt()
-                                                val tW = ((tile.regionRight - tile.regionLeft) * scaledW).roundToInt()
-                                                val tH = ((tile.regionBottom - tile.regionTop) * scaledH).roundToInt()
-                                                if (tW > 0 && tH > 0) {
-                                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                                        drawImage(
-                                                            image = tile.bitmap.asImageBitmap(),
-                                                            dstOffset = IntOffset(tLeft, tTop),
-                                                            dstSize = IntSize(tW, tH),
-                                                            colorFilter = pageColorFilter
+                                        if (!uiState.isEditMode) return@pointerInput
+                                        when (uiState.activeTool) {
+                                            AnnotationTool.INK, AnnotationTool.HIGHLIGHT -> {
+                                                detectDragGestures(
+                                                    onDragStart = { offset ->
+                                                        activeStrokePoints.clear()
+                                                        activeStrokePoints.add(
+                                                            NormalizedPoint(
+                                                                (offset.x / size.width).coerceIn(0f, 1f),
+                                                                (offset.y / size.height).coerceIn(0f, 1f)
+                                                            )
                                                         )
-                                                    }
-                                                }
-                                            }
-
-                                            // Reading Highlighter & Ink Stroke Overlay
-                                            val isHighlightTool = uiState.activeTool == AnnotationTool.HIGHLIGHT
-                                            val currentStrokeColorArgb = if (isHighlightTool) uiState.highlightColorArgb else uiState.inkColorArgb
-                                            val currentStrokeWidthFrac = if (isHighlightTool) uiState.highlightWidthFraction else uiState.inkWidthFraction
-                                            Canvas(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                                    .pointerInput(
-                                                        uiState.isEditMode,
-                                                        uiState.activeTool,
-                                                        currentStrokeColorArgb,
-                                                        currentStrokeWidthFrac
-                                                    ) {
-                                                        if (!uiState.isEditMode) return@pointerInput
-                                                        when (uiState.activeTool) {
-                                                            AnnotationTool.INK, AnnotationTool.HIGHLIGHT -> {
-                                                                detectDragGestures(
-                                                                    onDragStart = { offset ->
-                                                                        activeStrokePoints.clear()
-                                                                        activeStrokePoints.add(
-                                                                            NormalizedPoint(
-                                                                                (offset.x / size.width).coerceIn(0f, 1f),
-                                                                                (offset.y / size.height).coerceIn(0f, 1f)
-                                                                            )
-                                                                        )
-                                                                    },
-                                                                    onDrag = { change, _ ->
-                                                                        change.consume()
-                                                                        activeStrokePoints.add(
-                                                                            NormalizedPoint(
-                                                                                (change.position.x / size.width).coerceIn(0f, 1f),
-                                                                                (change.position.y / size.height).coerceIn(0f, 1f)
-                                                                            )
-                                                                        )
-                                                                    },
-                                                                    onDragEnd = {
-                                                                        if (activeStrokePoints.size >= 2) {
-                                                                            viewModel.addStroke(
-                                                                                pageIndex = pageIndex,
-                                                                                points = activeStrokePoints.toList(),
-                                                                                isHighlighter = uiState.activeTool == AnnotationTool.HIGHLIGHT
-                                                                            )
-                                                                        }
-                                                                        activeStrokePoints.clear()
-                                                                    },
-                                                                    onDragCancel = { activeStrokePoints.clear() }
-                                                                )
-                                                            }
-                                                            AnnotationTool.TEXT -> {
-                                                                detectTapGestures { tap ->
-                                                                    pendingTextTap = Triple(
-                                                                        pageIndex,
-                                                                        (tap.x / size.width).coerceIn(0.05f, 0.85f),
-                                                                        (tap.y / size.height).coerceAtMost(0.90f).coerceAtLeast(0.05f)
-                                                                    )
-                                                                }
-                                                            }
-                                                            AnnotationTool.NONE -> Unit
+                                                    },
+                                                    onDrag = { change, _ ->
+                                                        change.consume()
+                                                        activeStrokePoints.add(
+                                                            NormalizedPoint(
+                                                                (change.position.x / size.width).coerceIn(0f, 1f),
+                                                                (change.position.y / size.height).coerceIn(0f, 1f)
+                                                            )
+                                                        )
+                                                    },
+                                                    onDragEnd = {
+                                                        if (activeStrokePoints.size >= 2) {
+                                                            viewModel.addStroke(
+                                                                pageIndex = pageIndex,
+                                                                points = activeStrokePoints.toList(),
+                                                                isHighlighter = uiState.activeTool == AnnotationTool.HIGHLIGHT
+                                                            )
                                                         }
-                                                    }
-                                            ) {
-                                                fun drawBookStroke(
-                                                    pts: List<NormalizedPoint>,
-                                                    colorArgb: Long,
-                                                    widthFrac: Float,
-                                                    isHighlight: Boolean
-                                                ) {
-                                                    if (pts.size < 2) return
-                                                    val path = Path().apply {
-                                                        moveTo(pts.first().x * size.width, pts.first().y * size.height)
-                                                        for (i in 1 until pts.size) {
-                                                            lineTo(pts[i].x * size.width, pts[i].y * size.height)
-                                                        }
-                                                    }
-                                                    val baseColor = Color(colorArgb.toInt())
-                                                    drawPath(
-                                                        path = path,
-                                                        color = if (isHighlight) baseColor.copy(alpha = 0.42f) else baseColor,
-                                                        style = Stroke(
-                                                            width = (widthFrac * size.width).coerceAtLeast(3f),
-                                                            cap = StrokeCap.Round,
-                                                            join = StrokeJoin.Round
-                                                        ),
-                                                        blendMode = if (isHighlight) BlendMode.Multiply else BlendMode.SrcOver
-                                                    )
-                                                }
-                                                pageStrokes.forEach { s ->
-                                                    drawBookStroke(s.points, s.colorArgb, s.strokeWidthFraction, s.isHighlighter)
-                                                }
-                                                if (activeStrokePoints.size >= 2) {
-                                                    drawBookStroke(
-                                                        activeStrokePoints,
-                                                        currentStrokeColorArgb,
-                                                        currentStrokeWidthFrac,
-                                                        isHighlightTool
-                                                    )
-                                                }
-                                            }
-
-                                            // Draggable Margin Text Notes
-                                            val pageWpx = basePageWidthPx * zoomScale
-                                            val pageHpx = (basePageWidthPx / meta.aspectRatio) * zoomScale
-                                            pageNotes.forEach { note ->
-                                                BookPageTextNote(
-                                                    note = note,
-                                                    pageWidthPx = pageWpx,
-                                                    pageHeightPx = pageHpx,
-                                                    editable = uiState.isEditMode,
-                                                    onMoved = { nx, ny -> viewModel.moveTextNote(note.id, nx, ny, recordUndo = true) },
-                                                    onRemove = { viewModel.deleteTextNote(note.id) }
+                                                        activeStrokePoints.clear()
+                                                    },
+                                                    onDragCancel = { activeStrokePoints.clear() }
                                                 )
                                             }
+                                            AnnotationTool.TEXT -> {
+                                                detectTapGestures { tap ->
+                                                    pendingTextTap = Triple(
+                                                        pageIndex,
+                                                        (tap.x / size.width).coerceIn(0.05f, 0.85f),
+                                                        (tap.y / size.height).coerceAtMost(0.90f).coerceAtLeast(0.05f)
+                                                    )
+                                                }
+                                            }
+                                            AnnotationTool.NONE -> Unit
                                         }
                                     }
-                                }
-                            }
-
-                            // Floating Page Indicator Pill cleanly below statusBars
-                            if (uiState.pages.isNotEmpty()) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.84f),
-                                    shadowElevation = 3.dp,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .statusBarsPadding()
-                                        .padding(
-                                            top = if (isTopBarVisible || uiState.isEditMode) 68.dp else 10.dp,
-                                            end = 14.dp
-                                        )
-                                        .testTag("pdf_book_page_pill")
+                            ) {
+                                fun drawBookStroke(
+                                    pts: List<NormalizedPoint>,
+                                    colorArgb: Long,
+                                    widthFrac: Float,
+                                    isHighlight: Boolean
                                 ) {
-                                    Text(
-                                        text = "${uiState.currentPageIndex + 1} / ${uiState.pages.size}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    if (pts.size < 2) return
+                                    val path = Path().apply {
+                                        moveTo(pts.first().x * size.width, pts.first().y * size.height)
+                                        for (i in 1 until pts.size) {
+                                            lineTo(pts[i].x * size.width, pts[i].y * size.height)
+                                        }
+                                    }
+                                    val baseColor = Color(colorArgb.toInt())
+                                    drawPath(
+                                        path = path,
+                                        color = if (isHighlight) baseColor.copy(alpha = 0.38f) else baseColor,
+                                        style = Stroke(
+                                            width = (widthFrac * size.width).coerceAtLeast(3f),
+                                            cap = StrokeCap.Round,
+                                            join = StrokeJoin.Round
+                                        ),
+                                        blendMode = BlendMode.SrcOver
+                                    )
+                                }
+                                pageStrokes.forEach { s ->
+                                    drawBookStroke(s.points, s.colorArgb, s.strokeWidthFraction, s.isHighlighter)
+                                }
+                                if (activeStrokePoints.size >= 2) {
+                                    drawBookStroke(
+                                        activeStrokePoints,
+                                        currentStrokeColorArgb,
+                                        currentStrokeWidthFrac,
+                                        isHighlightTool
                                     )
                                 }
                             }
+
+                            // Draggable Margin Text Notes locked 1:1 with the scaled PDF page
+                            pageNotes.forEach { note ->
+                                BookPageTextNote(
+                                    note = note,
+                                    pageWidthPx = scaledWidthPx,
+                                    pageHeightPx = scaledHeightPx,
+                                    editable = uiState.isEditMode,
+                                    onMoved = { nx, ny -> viewModel.moveTextNote(note.id, nx, ny, recordUndo = true) },
+                                    onRemove = { viewModel.deleteTextNote(note.id) }
+                                )
+                            }
                         }
-                    }
+                    )
                 }
             }
 
-            // Auto-hiding Book Reader Top Bar — STRICTLY ZERO PDF Studio Tools (No Merge/Split/Organize/Crop/Combine)
+            // Book Reader Top Bar placed directly in outer root Box with zIndex(10f)
+            // STRICTLY ZERO PDF Studio Tools (No Merge/Split/Organize/Crop/Combine)
             AnimatedVisibility(
                 visible = isTopBarVisible || uiState.isEditMode || uiState.isLoading,
                 enter = slideInVertically(
@@ -747,7 +435,9 @@ fun PdfBookReaderScreen(
                 ) { -it } + fadeOut(
                     animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()
                 ),
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(10f)
             ) {
                 TopAppBar(
                     navigationIcon = {
@@ -782,7 +472,6 @@ fun PdfBookReaderScreen(
                                         currentlyBookmarked = isCurrentPageBookmarked
                                     )
                                 }
-                                autoHideTrigger++
                             },
                             modifier = Modifier.testTag("pdf_book_bookmark_button")
                         ) {
@@ -847,6 +536,7 @@ fun PdfBookReaderScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .zIndex(9f)
                         .navigationBarsPadding()
                         .padding(bottom = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
