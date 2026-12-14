@@ -2,10 +2,10 @@ name: Build Signed Release APKs
 
 on:
   push:
-    branches: [ main, master ]
     tags:
       - 'v*'
   workflow_dispatch:
+
 
 permissions:
   contents: write
