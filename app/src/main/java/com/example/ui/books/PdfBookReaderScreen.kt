@@ -1,5 +1,6 @@
 package com.example.ui.books
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,6 +88,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -179,8 +183,18 @@ fun PdfBookReaderScreen(
     // Top bar toggles reliably on single tap at any zoom level and never hides merely because zoomScale > 1f
     var isTopBarVisible by remember { mutableStateOf(true) }
 
+    val context = LocalContext.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isImmersiveFullScreen = !uiState.isEditMode &&
+        !showComfortSheet &&
+        !showAnnotationsSheet &&
+        (isLandscape || !isTopBarVisible)
+
     ApplyReadingBrightnessEffect(comfort.brightness)
-    ApplyReaderSystemBarsEffect(comfort.paperTheme)
+    ApplyReaderImmersiveAndOrientationEffect(
+        paperTheme = comfort.paperTheme,
+        isImmersiveFullScreen = isImmersiveFullScreen
+    )
 
     val saveToDeviceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -280,6 +294,32 @@ fun PdfBookReaderScreen(
                         renderPage = { pageIndex, targetWidthPx ->
                             viewModel.renderPage(pageIndex, targetWidthPx)
                         },
+                        renderViewportTile = { pageIndex, pageBaseW, zoom, cropX, cropY, tileW, tileH, screenL, screenT, maxW, maxH ->
+                            viewModel.renderViewportTile(
+                                pageIndex = pageIndex,
+                                pageBaseWidthPx = pageBaseW,
+                                zoomScale = zoom,
+                                cropOffsetXPx = cropX,
+                                cropOffsetYPx = cropY,
+                                tileWidthPx = tileW,
+                                tileHeightPx = tileH,
+                                screenLeftPx = screenL,
+                                screenTopPx = screenT,
+                                maxViewportWidthPx = maxW,
+                                maxViewportHeightPx = maxH
+                            )
+                        },
+                        onReleaseTileBitmap = { bmp -> viewModel.releaseTileBitmap(bmp) },
+                        onPrefetchAdjacent = { pageIdx, targetW ->
+                            viewModel.prefetchAdjacentPages(pageIdx, targetW)
+                        },
+                        suppressTileForPage = { pageIdx ->
+                            uiState.hasUnsavedChanges && (
+                                uiState.annotations.strokes.any { it.pageIndex == pageIdx } ||
+                                    uiState.annotations.textNotes.any { it.pageIndex == pageIdx }
+                                )
+                        },
+                        enableFastScroller = !uiState.isEditMode,
                         listState = listState,
                         topContentPadding = statusTop + 72.dp,
                         bottomContentPadding = if (uiState.isEditMode) 160.dp else 72.dp,
@@ -499,6 +539,21 @@ fun PdfBookReaderScreen(
                                 imageVector = if (uiState.isEditMode) Icons.Filled.Check else Icons.Filled.Edit,
                                 contentDescription = "Highlight and annotate",
                                 tint = if (uiState.isEditMode) MaterialTheme.colorScheme.primary else chromeFg
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                toggleReaderScreenOrientation(
+                                    activity = context.findHostActivity(),
+                                    isCurrentlyLandscape = isLandscape
+                                )
+                            },
+                            modifier = Modifier.testTag("pdf_book_rotate_screen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ScreenRotation,
+                                contentDescription = stringResource(R.string.cd_rotate_screen),
+                                tint = chromeFg
                             )
                         }
                         IconButton(

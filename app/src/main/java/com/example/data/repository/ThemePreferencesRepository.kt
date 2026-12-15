@@ -33,14 +33,18 @@ class ThemePreferencesRepository(context: Context) {
         val pureBlack = prefs.getBoolean(KEY_PURE_BLACK, false)
 
         val dynamicColor = if (dynamicSupported) {
-            prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
+            prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
         } else {
             false
         }
 
-        val palette = prefs.getString(KEY_PALETTE, AppColorPalette.OCEAN_TEAL.name)
-            ?.let { runCatching { AppColorPalette.valueOf(it) }.getOrNull() }
-            ?: AppColorPalette.OCEAN_TEAL
+        val rawPalette = prefs.getString(KEY_PALETTE, AppColorPalette.LEAFPRESS_SIGNATURE.name)
+        val palette = when (rawPalette) {
+            "EMERALD_GROVE" -> AppColorPalette.LEAFPRESS_SIGNATURE
+            null -> AppColorPalette.LEAFPRESS_SIGNATURE
+            else -> runCatching { AppColorPalette.valueOf(rawPalette) }
+                .getOrDefault(AppColorPalette.LEAFPRESS_SIGNATURE)
+        }
 
         return ThemeSettings(
             themeMode = mode,

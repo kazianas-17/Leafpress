@@ -19,6 +19,8 @@ import com.example.domain.model.RecentDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -35,6 +37,26 @@ class DocumentRepository(
 ) {
     companion object {
         private const val MAX_IMPORT_BYTES = 100L * 1024L * 1024L // 100 MB safety cap
+        internal const val SAMPLE_PREFS_NAME = "leafpress_sample_seeding_prefs"
+        internal const val KEY_HAS_SEEDED_DEFAULT_SAMPLES = "has_seeded_default_samples"
+        internal const val KEY_DELETED_SAMPLE_IDS = "deleted_sample_ids"
+
+        internal const val SAMPLE_ID_EPUB = "demo_epub"
+        internal const val SAMPLE_ID_PDF = "demo_pdf"
+        internal const val SAMPLE_ID_DOCX = "demo_docx"
+        internal const val SAMPLE_ID_MD = "demo_md"
+
+        internal val DEFAULT_SAMPLE_IDS = setOf(
+            SAMPLE_ID_EPUB,
+            SAMPLE_ID_PDF,
+            SAMPLE_ID_DOCX,
+            SAMPLE_ID_MD
+        )
+    }
+
+    private val seedMutex = Mutex()
+    private val samplePrefs by lazy {
+        context.applicationContext.getSharedPreferences(SAMPLE_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     val recentDocuments: Flow<List<RecentDocument>> = dao.observeAll().map { list ->
@@ -51,88 +73,125 @@ class DocumentRepository(
     fun observeNotes(documentUri: String): Flow<List<BookNoteHighlight>> =
         annotationsDao.observeNotes(documentUri).map { list -> list.map { it.toDomain() } }
 
+    /**
+     * Seeds the bundled default sample files (EPUB, PDF, DOCX, Markdown) strictly ONCE on first run.
+     *
+     * Safeguards:
+     * 1. Persists `has_seeded_default_samples = true` immediately upon completion; never re-seeds
+     *    just because the library/database becomes empty.
+     * 2. Also checks `deleted_sample_ids` StringSet as a double safeguard so any deleted sample
+     *    stays permanently gone across cold restarts and app updates.
+     */
     suspend fun initializeDemoDocumentsIfNeeded() = withContext(Dispatchers.IO) {
-        val demos = demoGenerator.ensureDemoDocuments()
-        val now = System.currentTimeMillis()
+        seedMutex.withLock {
+            if (samplePrefs.getBoolean(KEY_HAS_SEEDED_DEFAULT_SAMPLES, false)) {
+                return@withLock
+            }
 
-        val epubUri = Uri.fromFile(demos.sampleEpub).toString()
-        if (dao.getByUri(epubUri) == null) {
-            val meta = epubParser.inspectMetadata(epubUri, "The Craft of Offline Reading")
-            dao.upsert(
-                RecentDocument(
-                    id = "demo_epub",
-                    uriString = epubUri,
-                    localFilePath = demos.sampleEpub.absolutePath,
-                    displayName = meta.title ?: demos.sampleEpub.name,
-                    type = DocumentType.EPUB,
-                    pageCount = meta.chapterCount,
-                    sizeBytes = demos.sampleEpub.length(),
-                    lastOpenedMillis = now,
-                    lastPageIndex = 0,
-                    scrollFraction = 0f,
-                    author = meta.author ?: "Leafpress Editions",
-                    coverImagePath = meta.coverImagePath,
-                    lastChapterTitle = if (meta.coverImagePath != null) "Cover" else "Chapter 1: Quiet Typography",
-                    isFavorite = true,
-                    isDemo = true
-                ).toEntity()
-            )
-        }
+            val deletedIds = samplePrefs.getStringSet(KEY_DELETED_SAMPLE_IDS, emptySet()).orEmpty()
+            val demos = demoGenerator.ensureDemoDocuments()
+            val now = System.currentTimeMillis()
 
-        val pdfUri = Uri.fromFile(demos.samplePdf).toString()
-        if (dao.getByUri(pdfUri) == null) {
-            val pages = renderEngine.getPageCount(pdfUri).coerceAtLeast(4)
-            dao.upsert(
-                RecentDocument(
-                    id = "demo_pdf",
-                    uriString = pdfUri,
-                    localFilePath = demos.samplePdf.absolutePath,
-                    displayName = demos.samplePdf.name,
-                    type = DocumentType.PDF,
-                    pageCount = pages,
-                    sizeBytes = demos.samplePdf.length(),
-                    lastOpenedMillis = now - 1000L,
-                    lastPageIndex = 0,
-                    author = "Leafpress Studio",
-                    isDemo = true
-                ).toEntity()
-            )
-        }
+            if (SAMPLE_ID_EPUB !in deletedIds) {
+                val epubUri = Uri.fromFile(demos.sampleEpub).toString()
+                if (dao.getByUri(epubUri) == null) {
+                    val meta = epubParser.inspectMetadata(epubUri, "The Craft of Offline Reading")
+                    dao.upsert(
+                        RecentDocument(
+                            id = SAMPLE_ID_EPUB,
+                            uriString = epubUri,
+                            localFilePath = demos.sampleEpub.absolutePath,
+                            displayName = meta.title ?: demos.sampleEpub.name,
+                            type = DocumentType.EPUB,
+                            pageCount = meta.chapterCount,
+                            sizeBytes = demos.sampleEpub.length(),
+                            lastOpenedMillis = now,
+                            lastPageIndex = 0,
+                            scrollFraction = 0f,
+                            author = meta.author ?: "Leafpress Editions",
+                            coverImagePath = meta.coverImagePath,
+                            lastChapterTitle = if (meta.coverImagePath != null) "Cover" else "Chapter 1: Quiet Typography",
+                            isFavorite = true,
+                            isDemo = true
+                        ).toEntity()
+                    )
+                }
+            } else {
+                demos.sampleEpub.delete()
+            }
 
-        val docxUri = Uri.fromFile(demos.sampleDocx).toString()
-        if (dao.getByUri(docxUri) == null) {
-            dao.upsert(
-                RecentDocument(
-                    id = "demo_docx",
-                    uriString = docxUri,
-                    localFilePath = demos.sampleDocx.absolutePath,
-                    displayName = demos.sampleDocx.name,
-                    type = DocumentType.DOCX,
-                    pageCount = 1,
-                    sizeBytes = demos.sampleDocx.length(),
-                    lastOpenedMillis = now - 2000L,
-                    lastPageIndex = 0,
-                    isDemo = true
-                ).toEntity()
-            )
-        }
+            if (SAMPLE_ID_PDF !in deletedIds) {
+                val pdfUri = Uri.fromFile(demos.samplePdf).toString()
+                if (dao.getByUri(pdfUri) == null) {
+                    val pages = renderEngine.getPageCount(pdfUri).coerceAtLeast(4)
+                    dao.upsert(
+                        RecentDocument(
+                            id = SAMPLE_ID_PDF,
+                            uriString = pdfUri,
+                            localFilePath = demos.samplePdf.absolutePath,
+                            displayName = demos.samplePdf.name,
+                            type = DocumentType.PDF,
+                            pageCount = pages,
+                            sizeBytes = demos.samplePdf.length(),
+                            lastOpenedMillis = now - 1000L,
+                            lastPageIndex = 0,
+                            author = "Leafpress Studio",
+                            isDemo = true
+                        ).toEntity()
+                    )
+                }
+            } else {
+                demos.samplePdf.delete()
+            }
 
-        val mdUri = Uri.fromFile(demos.sampleMarkdown).toString()
-        if (dao.getByUri(mdUri) == null) {
-            dao.upsert(
-                RecentDocument(
-                    id = "demo_md",
-                    uriString = mdUri,
-                    localFilePath = demos.sampleMarkdown.absolutePath,
-                    displayName = demos.sampleMarkdown.name,
-                    type = DocumentType.MARKDOWN,
-                    pageCount = 1,
-                    sizeBytes = demos.sampleMarkdown.length(),
-                    lastOpenedMillis = now - 3000L,
-                    lastPageIndex = 0,
-                    isDemo = true
-                ).toEntity()
-            )
+            if (SAMPLE_ID_DOCX !in deletedIds) {
+                val docxUri = Uri.fromFile(demos.sampleDocx).toString()
+                if (dao.getByUri(docxUri) == null) {
+                    dao.upsert(
+                        RecentDocument(
+                            id = SAMPLE_ID_DOCX,
+                            uriString = docxUri,
+                            localFilePath = demos.sampleDocx.absolutePath,
+                            displayName = demos.sampleDocx.name,
+                            type = DocumentType.DOCX,
+                            pageCount = 1,
+                            sizeBytes = demos.sampleDocx.length(),
+                            lastOpenedMillis = now - 2000L,
+                            lastPageIndex = 0,
+                            isDemo = true
+                        ).toEntity()
+                    )
+                }
+            } else {
+                demos.sampleDocx.delete()
+            }
+
+            if (SAMPLE_ID_MD !in deletedIds) {
+                val mdUri = Uri.fromFile(demos.sampleMarkdown).toString()
+                if (dao.getByUri(mdUri) == null) {
+                    dao.upsert(
+                        RecentDocument(
+                            id = SAMPLE_ID_MD,
+                            uriString = mdUri,
+                            localFilePath = demos.sampleMarkdown.absolutePath,
+                            displayName = demos.sampleMarkdown.name,
+                            type = DocumentType.MARKDOWN,
+                            pageCount = 1,
+                            sizeBytes = demos.sampleMarkdown.length(),
+                            lastOpenedMillis = now - 3000L,
+                            lastPageIndex = 0,
+                            isDemo = true
+                        ).toEntity()
+                    )
+                }
+            } else {
+                demos.sampleMarkdown.delete()
+            }
+
+            // Persist synchronously on IO so even an immediate cold kill never re-seeds
+            samplePrefs.edit()
+                .putBoolean(KEY_HAS_SEEDED_DEFAULT_SAMPLES, true)
+                .commit()
         }
     }
 
@@ -390,8 +449,58 @@ class DocumentRepository(
         dao.upsert(doc.copy(lastOpenedMillis = System.currentTimeMillis()).toEntity())
     }
 
+    /**
+     * Permanently removes a document/book from the Room database, cleans up its annotations and
+     * cached bitmaps, records its ID in `deleted_sample_ids` if it is a default sample, and
+     * deletes any local file copy owned by Leafpress internal storage.
+     */
     suspend fun removeRecent(id: String) = withContext(Dispatchers.IO) {
+        val existing = dao.getById(id)
+
+        if (existing?.isDemo == true || id in DEFAULT_SAMPLE_IDS) {
+            val updatedDeleted = samplePrefs
+                .getStringSet(KEY_DELETED_SAMPLE_IDS, emptySet())
+                .orEmpty()
+                .toMutableSet()
+            updatedDeleted.add(id)
+            samplePrefs.edit()
+                .putBoolean(KEY_HAS_SEEDED_DEFAULT_SAMPLES, true)
+                .putStringSet(KEY_DELETED_SAMPLE_IDS, updatedDeleted)
+                .commit()
+        }
+
         dao.deleteById(id)
+
+        if (existing != null) {
+            annotationsDao.deleteAllBookmarksForDocument(existing.uriString)
+            annotationsDao.deleteAllNotesForDocument(existing.uriString)
+            renderEngine.evictDocument(existing.uriString.hashCode().toString())
+            renderEngine.evictDocument("book_cover_${existing.id}")
+            deleteOwnedLocalFileIfPresent(existing.localFilePath)
+            val parsedUri = runCatching { Uri.parse(existing.uriString) }.getOrNull()
+            if (parsedUri?.scheme == "file") {
+                deleteOwnedLocalFileIfPresent(parsedUri.path)
+            }
+            deleteOwnedLocalFileIfPresent(existing.coverImagePath)
+        }
+    }
+
+    /**
+     * Deletes a file on disk ONLY when it resides inside Leafpress's private app storage
+     * (`filesDir` or `cacheDir`), never touching external user storage.
+     */
+    private fun deleteOwnedLocalFileIfPresent(path: String?) {
+        if (path.isNullOrBlank()) return
+        runCatching {
+            val target = File(path).canonicalFile
+            val appFilesRoot = context.filesDir.canonicalFile.path
+            val appCacheRoot = context.cacheDir.canonicalFile.path
+            val isOwned = target.path.startsWith("$appFilesRoot${File.separator}") ||
+                target.path.startsWith("$appCacheRoot${File.separator}")
+            if (isOwned && target.exists() && target.isFile) {
+                target.delete()
+            }
+        }
     }
 
     fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {

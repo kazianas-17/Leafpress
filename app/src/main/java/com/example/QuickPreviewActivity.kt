@@ -347,6 +347,7 @@ private fun QuickPreviewPdfBody(
             }
         }
         else -> {
+            val prefetchScope = rememberCoroutineScope()
             ZoomablePdfViewer(
                 docKey = uriString,
                 documentVersion = 1,
@@ -360,6 +361,35 @@ private fun QuickPreviewPdfBody(
                         targetWidthPx = targetWidthPx
                     )
                 },
+                renderViewportTile = { pageIndex, pageBaseW, zoom, cropX, cropY, tileW, tileH, screenL, screenT, maxW, maxH ->
+                    container.renderEngine.renderViewportTile(
+                        uriString = uriString,
+                        pageIndex = pageIndex,
+                        pageBaseWidthPx = pageBaseW,
+                        zoomScale = zoom,
+                        cropOffsetXPx = cropX,
+                        cropOffsetYPx = cropY,
+                        tileWidthPx = tileW,
+                        tileHeightPx = tileH,
+                        screenLeftPx = screenL,
+                        screenTopPx = screenT,
+                        maxViewportWidthPx = maxW,
+                        maxViewportHeightPx = maxH
+                    )
+                },
+                onReleaseTileBitmap = { bmp -> container.renderEngine.releaseTileBitmap(bmp) },
+                onPrefetchAdjacent = { currentPage, targetWidthPx ->
+                    container.renderEngine.prefetchAdjacentPages(
+                        scope = prefetchScope,
+                        uriString = uriString,
+                        docKey = uriString,
+                        docVersion = 1,
+                        currentPage = currentPage,
+                        pageCount = pages.size,
+                        targetWidthPx = targetWidthPx
+                    )
+                },
+                enableFastScroller = pages.size > 1,
                 topContentPadding = statusTop + 72.dp,
                 bottomContentPadding = 64.dp,
                 bottomPillPadding = 16.dp,

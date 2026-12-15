@@ -1,6 +1,7 @@
 package com.example.ui.books
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.webkit.WebResourceRequest
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,7 +74,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -81,6 +86,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.epub.EpubChapter
 import com.example.data.epub.EpubParser
 import com.example.data.epub.ParsedEpubBook
@@ -333,8 +339,15 @@ fun EpubBookReaderScreen(
     var latestScrollFraction by remember { mutableFloatStateOf(0f) }
     val currentInitialScrollFraction by rememberUpdatedState(uiState.initialScrollFraction)
 
+    val context = LocalContext.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isImmersiveFullScreen = isLandscape || (!isChromeVisible && !drawerState.isOpen && !showComfortSheet && !showAnnotationsSheet)
+
     ApplyReadingBrightnessEffect(comfort.brightness)
-    ApplyReaderSystemBarsEffect(comfort.paperTheme)
+    ApplyReaderImmersiveAndOrientationEffect(
+        paperTheme = comfort.paperTheme,
+        isImmersiveFullScreen = isImmersiveFullScreen
+    )
 
     LaunchedEffect(uiState.currentChapterIndex, uiState.initialScrollFraction) {
         latestScrollFraction = uiState.initialScrollFraction
@@ -690,6 +703,21 @@ fun EpubBookReaderScreen(
                                 Icon(
                                     imageVector = Icons.Filled.EditNote,
                                     contentDescription = "Bookmarks and notes",
+                                    tint = paperOnBg
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    toggleReaderScreenOrientation(
+                                        activity = context.findHostActivity(),
+                                        isCurrentlyLandscape = isLandscape
+                                    )
+                                },
+                                modifier = Modifier.testTag("epub_rotate_screen_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ScreenRotation,
+                                    contentDescription = stringResource(R.string.cd_rotate_screen),
                                     tint = paperOnBg
                                 )
                             }

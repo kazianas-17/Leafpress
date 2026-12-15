@@ -120,4 +120,21 @@
     <string name="settings_dynamic_color_desc">Match your device wallpaper palette automatically</string>
     <string name="settings_dynamic_color_unavailable">System Dynamic Color requires Android 12+</string>
     <string name="settings_color_palettes">Expressive Palettes</string>
+
+    <!-- PDF Fast Navigation & Jump to Page -->
+    <string name="dialog_jump_page_title">Jump to Page</string>
+    <string name="dialog_jump_page_label">Page number</string>
+    <string name="dialog_jump_page_range">Valid range: 1 to %1$d</string>
+    <string name="dialog_jump_page_invalid">Enter a page between 1 and %1$d</string>
+    <string name="dialog_jump_page_go">Go</string>
+    <string name="cd_fast_scroll_handle">Fast scroll PDF pages</string>
+    <string name="cd_page_chip_jump">Page %1$d of %2$d. Hold or tap to jump to page.</string>
+
+    <!-- Books Sanctuary Actions & Rotation -->
+    <string name="cd_rotate_screen">Rotate screen orientation</string>
+    <string name="cd_book_more_options">Book options</string>
+    <string name="action_share">Share</string>
+    <string name="action_resume">Resume</string>
+    <string name="dialog_delete_book_title">Delete %1$s?</string>
+    <string name="dialog_delete_book_body">This removes the book from Leafpress and deletes any local copy stored inside the app. This cannot be undone.</string>
 </resources>

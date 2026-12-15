@@ -210,6 +210,12 @@ interface BookAnnotationsDao {
 
     @Query("DELETE FROM book_notes WHERE id = :id")
     suspend fun deleteNote(id: String)
+
+    @Query("DELETE FROM book_bookmarks WHERE documentUri = :documentUri")
+    suspend fun deleteAllBookmarksForDocument(documentUri: String)
+
+    @Query("DELETE FROM book_notes WHERE documentUri = :documentUri")
+    suspend fun deleteAllNotesForDocument(documentUri: String)
 }
 
 @Database(

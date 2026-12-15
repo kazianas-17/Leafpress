@@ -19,7 +19,7 @@ fun AppColorPalette.previewColors(isDark: Boolean): PalettePreviewColors = when 
     } else {
         PalettePreviewColors(Color(0xFF3951B5), Color(0xFF5A6494), Color(0xFF006D77), Color(0xFFDDE3FF))
     }
-    AppColorPalette.EMERALD_GROVE -> if (isDark) {
+    AppColorPalette.LEAFPRESS_SIGNATURE -> if (isDark) {
         PalettePreviewColors(Color(0xFF76DC9F), Color(0xFFA8D5B9), Color(0xFF8CD3E8), Color(0xFF0D522F))
     } else {
         PalettePreviewColors(Color(0xFF146C3E), Color(0xFF476652), Color(0xFF1F657A), Color(0xFFC2F5D4))
@@ -48,7 +48,7 @@ fun AppColorPalette.previewColors(isDark: Boolean): PalettePreviewColors = when 
 
 fun AppColorPalette.toColorScheme(isDark: Boolean): ColorScheme = when (this) {
     AppColorPalette.INDIGO_PULSE -> if (isDark) IndigoPulseDark else IndigoPulseLight
-    AppColorPalette.EMERALD_GROVE -> if (isDark) EmeraldGroveDark else EmeraldGroveLight
+    AppColorPalette.LEAFPRESS_SIGNATURE -> if (isDark) LeafpressSignatureDark else LeafpressSignatureLight
     AppColorPalette.CRIMSON_CORAL -> if (isDark) CrimsonCoralDark else CrimsonCoralLight
     AppColorPalette.AMBER_SUNSET -> if (isDark) AmberSunsetDark else AmberSunsetLight
     AppColorPalette.OCEAN_TEAL -> if (isDark) OceanTealDark else OceanTealLight
@@ -127,8 +127,8 @@ private val IndigoPulseDark = darkColorScheme(
     surfaceContainerHighest = Color(0xFF333540)
 )
 
-// 2. Emerald Grove
-private val EmeraldGroveLight = lightColorScheme(
+// 2. Leafpress Signature (Default Botanical Theme)
+private val LeafpressSignatureLight = lightColorScheme(
     primary = Color(0xFF146C3E),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFA6F4C0),
@@ -156,7 +156,7 @@ private val EmeraldGroveLight = lightColorScheme(
     surfaceContainerHighest = Color(0xFFDFE4DE)
 )
 
-private val EmeraldGroveDark = darkColorScheme(
+private val LeafpressSignatureDark = darkColorScheme(
     primary = Color(0xFF8AD8A5),
     onPrimary = Color(0xFF00391D),
     primaryContainer = Color(0xFF00522C),
@@ -298,7 +298,7 @@ private val AmberSunsetDark = darkColorScheme(
     surfaceContainerHighest = Color(0xFF3D332C)
 )
 
-// 5. Ocean Teal (Folio signature Editorial Studio palette)
+// 5. Ocean Teal (Editorial Studio palette)
 private val OceanTealLight = lightColorScheme(
     primary = FolioPrimaryLight,
     onPrimary = FolioOnPrimaryLight,

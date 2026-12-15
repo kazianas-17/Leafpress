@@ -117,6 +117,63 @@ class PdfViewerViewModel(
         )
     }
 
+    suspend fun renderViewportTile(
+        pageIndex: Int,
+        pageBaseWidthPx: Float,
+        zoomScale: Float,
+        cropOffsetXPx: Float,
+        cropOffsetYPx: Float,
+        tileWidthPx: Int,
+        tileHeightPx: Int,
+        screenLeftPx: Float,
+        screenTopPx: Float,
+        maxViewportWidthPx: Int,
+        maxViewportHeightPx: Int
+    ): com.example.data.pdf.PdfViewportTile? {
+        val state = _uiState.value
+        return renderEngine.renderViewportTile(
+            uriString = state.uriString,
+            pageIndex = pageIndex,
+            pageBaseWidthPx = pageBaseWidthPx,
+            zoomScale = zoomScale,
+            cropOffsetXPx = cropOffsetXPx,
+            cropOffsetYPx = cropOffsetYPx,
+            tileWidthPx = tileWidthPx,
+            tileHeightPx = tileHeightPx,
+            screenLeftPx = screenLeftPx,
+            screenTopPx = screenTopPx,
+            maxViewportWidthPx = maxViewportWidthPx,
+            maxViewportHeightPx = maxViewportHeightPx
+        )
+    }
+
+    fun releaseTileBitmap(bitmap: Bitmap) {
+        renderEngine.releaseTileBitmap(bitmap)
+    }
+
+    fun prefetchAdjacentPages(currentPage: Int, targetWidthPx: Int) {
+        val state = _uiState.value
+        if (state.pages.size <= 1) return
+        renderEngine.prefetchAdjacentPages(
+            scope = viewModelScope,
+            uriString = state.uriString,
+            docKey = state.docKey,
+            docVersion = state.documentVersion,
+            currentPage = currentPage,
+            pageCount = state.pages.size,
+            targetWidthPx = targetWidthPx
+        )
+    }
+
+    fun cancelPrefetch() {
+        renderEngine.cancelPrefetch()
+    }
+
+    override fun onCleared() {
+        renderEngine.cancelPrefetch()
+        super.onCleared()
+    }
+
     fun updateCurrentPage(pageIndex: Int) {
         if (pageIndex != _uiState.value.currentPageIndex) {
             _uiState.update { it.copy(currentPageIndex = pageIndex) }

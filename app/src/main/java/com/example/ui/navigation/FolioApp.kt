@@ -480,6 +480,7 @@ fun FolioApp(
                         renderEngine = container.renderEngine,
                         onOpenBook = openBookInSanctuary,
                         onToggleFavorite = { homeViewModel.toggleFavorite(it) },
+                        onDeleteBook = { homeViewModel.removeRecent(it.id) },
                         onImportBook = {
                             pickBookOnlyLauncher.launch(
                                 arrayOf(
