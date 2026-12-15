@@ -130,4 +130,37 @@ class LeafpressSanctuaryAndThemeTest {
         assertEquals("text/html", DocumentType.HTML.toShareMimeType())
         assertEquals("text/plain", DocumentType.TEXT.toShareMimeType())
     }
+
+    @Test
+    fun compactProgressSummaryPreventsGridCardTruncation() {
+        val pdfDoc = com.example.domain.model.RecentDocument(
+            id = "pdf1",
+            uriString = "file:///sample.pdf",
+            localFilePath = null,
+            displayName = "Sample.pdf",
+            type = DocumentType.PDF,
+            pageCount = 3,
+            sizeBytes = 1024L,
+            lastPageIndex = 0,
+            lastOpenedMillis = 1000L
+        )
+        assertEquals("P. 1/3 · 33%", pdfDoc.compactProgressSummary)
+
+        val epubCover = com.example.domain.model.RecentDocument(
+            id = "epub1",
+            uriString = "file:///book.epub",
+            localFilePath = null,
+            displayName = "Book.epub",
+            type = DocumentType.EPUB,
+            pageCount = 3,
+            sizeBytes = 2048L,
+            lastPageIndex = 0,
+            lastOpenedMillis = 1000L,
+            coverImagePath = "/tmp/cover.png"
+        )
+        assertEquals("Cover", epubCover.compactProgressSummary)
+
+        val epubChapter = epubCover.copy(lastPageIndex = 1)
+        assertEquals("Ch. 1/3 · 33%", epubChapter.compactProgressSummary)
+    }
 }

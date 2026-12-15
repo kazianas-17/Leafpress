@@ -709,7 +709,7 @@ fun EpubBookReaderScreen(
                             IconButton(
                                 onClick = {
                                     toggleReaderScreenOrientation(
-                                        activity = context.findHostActivity(),
+                                        activity = context.findActivity(),
                                         isCurrentlyLandscape = isLandscape
                                     )
                                 },

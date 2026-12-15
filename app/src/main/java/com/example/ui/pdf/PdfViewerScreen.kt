@@ -211,19 +211,13 @@ fun PdfViewerScreen(
                         renderPage = { pageIndex, targetWidthPx ->
                             viewModel.renderPage(pageIndex, targetWidthPx)
                         },
-                        renderViewportTile = { pageIndex, pageBaseW, zoom, cropX, cropY, tileW, tileH, screenL, screenT, maxW, maxH ->
+                        renderViewportTile = { pageIndex, tilePageRect, tileScale, bitmapW, bitmapH ->
                             viewModel.renderViewportTile(
                                 pageIndex = pageIndex,
-                                pageBaseWidthPx = pageBaseW,
-                                zoomScale = zoom,
-                                cropOffsetXPx = cropX,
-                                cropOffsetYPx = cropY,
-                                tileWidthPx = tileW,
-                                tileHeightPx = tileH,
-                                screenLeftPx = screenL,
-                                screenTopPx = screenT,
-                                maxViewportWidthPx = maxW,
-                                maxViewportHeightPx = maxH
+                                tilePageRect = tilePageRect,
+                                tileScale = tileScale,
+                                bitmapWidthPx = bitmapW,
+                                bitmapHeightPx = bitmapH
                             )
                         },
                         onReleaseTileBitmap = { bmp -> viewModel.releaseTileBitmap(bmp) },

@@ -17,14 +17,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.domain.model.ReaderPaperTheme
 
-internal tailrec fun Context.findHostActivity(): Activity? = when (this) {
+/**
+ * Safely unwraps any [ContextWrapper] chain to find the hosting [Activity].
+ */
+tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
-    is ContextWrapper -> baseContext.findHostActivity()
+    is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
 
 /**
- * Toggles the hosting Activity's orientation between full-screen sensor landscape and user portrait.
+ * Toggles the hosting Activity's orientation between full-screen sensor landscape and portrait.
  */
 fun toggleReaderScreenOrientation(
     activity: Activity?,
@@ -32,7 +35,7 @@ fun toggleReaderScreenOrientation(
 ) {
     if (activity == null) return
     activity.requestedOrientation = if (isCurrentlyLandscape) {
-        ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     } else {
         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
@@ -55,7 +58,7 @@ fun ApplyReaderImmersiveAndOrientationEffect(
     if (view.isInEditMode) return
 
     SideEffect {
-        val window = context.findHostActivity()?.window ?: return@SideEffect
+        val window = context.findActivity()?.window ?: return@SideEffect
         val controller = WindowInsetsControllerCompat(window, view)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -73,10 +76,10 @@ fun ApplyReaderImmersiveAndOrientationEffect(
     }
 
     // Restore Activity orientation and system bars ONLY when genuinely leaving the reader
-    // (preserving requestedOrientation across the configuration change triggered by rotating).
+    // (preserving requestedOrientation across any configuration change triggered by rotating).
     DisposableEffect(context, view) {
         onDispose {
-            val activity = context.findHostActivity()
+            val activity = context.findActivity()
             if (activity != null && !activity.isChangingConfigurations) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 val window = activity.window

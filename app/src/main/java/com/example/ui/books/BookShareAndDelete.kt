@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
@@ -29,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.R
 import com.example.domain.model.DocumentType
@@ -108,19 +111,24 @@ fun BookOverflowMenuButton(
     onShare: () -> Unit,
     onRequestDelete: () -> Unit,
     modifier: Modifier = Modifier,
-    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    buttonSize: Dp = 32.dp,
+    iconSize: Dp = 20.dp
 ) {
     var expanded by remember { mutableStateOf(false) }
 
     Box(modifier = modifier) {
         IconButton(
             onClick = { expanded = true },
-            modifier = Modifier.testTag("book_more_$testTagSuffix")
+            modifier = Modifier
+                .size(buttonSize)
+                .testTag("book_more_$testTagSuffix")
         ) {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = stringResource(R.string.cd_book_more_options),
-                tint = iconTint
+                tint = iconTint,
+                modifier = Modifier.size(iconSize)
             )
         }
 

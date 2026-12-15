@@ -85,11 +85,6 @@ fun ApplyReadingBrightnessEffect(brightness: Float) {
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
 
 /**
  * Synchronizes status bar and navigation bar icon contrast with the Book Reader's active

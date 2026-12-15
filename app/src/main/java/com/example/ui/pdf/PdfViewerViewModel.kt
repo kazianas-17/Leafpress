@@ -1,6 +1,7 @@
 package com.example.ui.pdf
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.net.Uri
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.ViewModel
@@ -119,31 +120,19 @@ class PdfViewerViewModel(
 
     suspend fun renderViewportTile(
         pageIndex: Int,
-        pageBaseWidthPx: Float,
-        zoomScale: Float,
-        cropOffsetXPx: Float,
-        cropOffsetYPx: Float,
-        tileWidthPx: Int,
-        tileHeightPx: Int,
-        screenLeftPx: Float,
-        screenTopPx: Float,
-        maxViewportWidthPx: Int,
-        maxViewportHeightPx: Int
+        tilePageRect: RectF,
+        tileScale: Float,
+        bitmapWidthPx: Int,
+        bitmapHeightPx: Int
     ): com.example.data.pdf.PdfViewportTile? {
         val state = _uiState.value
         return renderEngine.renderViewportTile(
             uriString = state.uriString,
             pageIndex = pageIndex,
-            pageBaseWidthPx = pageBaseWidthPx,
-            zoomScale = zoomScale,
-            cropOffsetXPx = cropOffsetXPx,
-            cropOffsetYPx = cropOffsetYPx,
-            tileWidthPx = tileWidthPx,
-            tileHeightPx = tileHeightPx,
-            screenLeftPx = screenLeftPx,
-            screenTopPx = screenTopPx,
-            maxViewportWidthPx = maxViewportWidthPx,
-            maxViewportHeightPx = maxViewportHeightPx
+            tilePageRect = tilePageRect,
+            tileScale = tileScale,
+            bitmapWidthPx = bitmapWidthPx,
+            bitmapHeightPx = bitmapHeightPx
         )
     }
 

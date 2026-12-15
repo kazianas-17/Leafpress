@@ -3,8 +3,10 @@ package com.example
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import com.example.data.pdf.computePdfCacheSizeKb
+import com.example.ui.components.NormalizedPageRect
 import com.example.ui.components.PdfZoomMath
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,21 +16,17 @@ class PdfRenderingAndZoomTest {
 
     @Test
     fun cacheBudgetUsesOneEighthOfMaxMemoryWithSafeFloor() {
-        // 512 MB max heap -> 64 MB = 65536 KB
         val maxMem512Mb = 512L * 1024L * 1024L
         assertEquals(64 * 1024, computePdfCacheSizeKb(maxMem512Mb))
 
-        // Low-RAM device (128 MB max heap) -> 16 MB = 16384 KB
         val maxMem128Mb = 128L * 1024L * 1024L
         assertEquals(16 * 1024, computePdfCacheSizeKb(maxMem128Mb))
 
-        // Very tiny synthetic value -> respects 8 MB floor
         assertEquals(8 * 1024, computePdfCacheSizeKb(16L * 1024L * 1024L))
     }
 
     @Test
     fun focalZoomPreservesCentroidInPortraitAndLandscape() {
-        // Portrait viewport
         val portrait = IntSize(1080, 2200)
         val portraitCentroid = Offset(720f, 1450f)
         val pStep = PdfZoomMath.computeFocalZoomStep(
@@ -40,12 +38,10 @@ class PdfRenderingAndZoomTest {
             viewportSize = portrait
         )
         assertEquals(2.5f, pStep.scale, 0.001f)
-        // Content point originally at portraitCentroid must stay at portraitCentroid on screen
         val pScreenAfter = portraitCentroid * pStep.scale + pStep.offset
         assertEquals(portraitCentroid.x, pScreenAfter.x, 0.01f)
         assertEquals(portraitCentroid.y, pScreenAfter.y, 0.01f)
 
-        // Landscape viewport (rotated!)
         val landscape = IntSize(2200, 1080)
         val landscapeCentroid = Offset(1640f, 680f)
         val lStep = PdfZoomMath.computeFocalZoomStep(
@@ -91,7 +87,6 @@ class PdfRenderingAndZoomTest {
 
     @Test
     fun rotationReclampsOffsetToNewViewportBounds() {
-        // Deeply panned vertically in portrait
         val portraitOffset = Offset(-1000f, -3500f)
         val landscape = IntSize(2200, 1080)
         val clamped = PdfZoomMath.clampOffsetForViewport(
@@ -99,20 +94,30 @@ class PdfRenderingAndZoomTest {
             scale = 2.5f,
             viewportSize = landscape
         )
-        val minY = landscape.height - landscape.height * 2.5f // -1620
+        val minY = landscape.height - landscape.height * 2.5f
         assertEquals(-1000f, clamped.x, 0.01f)
         assertEquals(minY, clamped.y, 0.01f)
     }
 
     @Test
-    fun visibleTileSpecAtEightXZoomIsStrictlyBoundedToScreenDimensions() {
-        val viewport = IntSize(1080, 2400)
+    fun overscanTileSpecAt800PercentZoomIncludesBufferAndCapsAt2048px() {
+        val viewport = IntSize(1080, 1920)
         val zoom = 8f
-        val offset = Offset(-3200f, -4100f)
+        val offset = Offset(-3600f, -4200f)
 
-        val spec = PdfZoomMath.computeVisibleTileSpec(
+        val visible = PdfZoomMath.computeVisiblePageRect(
+            itemTopInLazyColumnPx = 120f,
+            pageBaseWidthPx = 1080f,
+            pageBaseHeightPx = 1400f,
+            zoomScale = zoom,
+            offset = offset,
+            viewportSize = viewport
+        )
+        assertNotNull(visible)
+
+        val spec = PdfZoomMath.computeOverscanTileSpec(
             pageIndex = 3,
-            itemTopInLazyColumnPx = 180f,
+            itemTopInLazyColumnPx = 120f,
             pageBaseWidthPx = 1080f,
             pageBaseHeightPx = 1400f,
             zoomScale = zoom,
@@ -122,20 +127,156 @@ class PdfRenderingAndZoomTest {
         assertNotNull(spec)
         val s = spec!!
         assertEquals(3, s.pageIndex)
-        assertTrue(s.tileWidthPx in 1..viewport.width)
-        assertTrue(s.tileHeightPx in 1..viewport.height)
-        assertEquals(0f, s.screenLeftPx, 0.01f)
-        assertEquals(0f, s.screenTopPx, 0.01f)
-        assertEquals(3200f, s.cropOffsetXPx, 0.01f)
-        // pageScreenTop = 180 * 8 - 4100 = 1440 - 4100 = -2660 -> cropOffsetY = 2660
-        assertEquals(2660f, s.cropOffsetYPx, 0.01f)
+        assertEquals(8f, s.tileScale, 0.001f)
+
+        // Longest side strictly capped at 2048px while maintaining high resolution
+        assertTrue(s.bitmapWidthPx in 2..PdfZoomMath.MAX_TILE_DIMENSION_PX)
+        assertTrue(s.bitmapHeightPx in 2..PdfZoomMath.MAX_TILE_DIMENSION_PX)
+        assertTrue(s.bitmapWidthPx >= 900)
+        assertTrue(s.bitmapHeightPx >= 1500)
+
+        // Buffered normalized rect must strictly surround the visible rect (clamped to [0..1])
+        val vis = visible!!
+        assertTrue(s.tilePageRect.left < vis.left)
+        assertTrue(s.tilePageRect.top < vis.top)
+        assertTrue(s.tilePageRect.right > vis.right)
+        assertTrue(s.tilePageRect.bottom > vis.bottom)
+        assertTrue(s.tilePageRect.left >= 0f && s.tilePageRect.right <= 1f)
+        assertTrue(s.tilePageRect.top >= 0f && s.tilePageRect.bottom <= 1f)
+    }
+
+    @Test
+    fun smallPanAndMinorScaleChangeInsideOverscanTriggersZeroRerenders() {
+        val viewport = IntSize(720, 1280)
+        val initialZoom = 4.0f
+        val initialOffset = Offset(-1080f, -1500f)
+
+        val spec = PdfZoomMath.computeOverscanTileSpec(
+            pageIndex = 0,
+            itemTopInLazyColumnPx = 0f,
+            pageBaseWidthPx = 720f,
+            pageBaseHeightPx = 1000f,
+            zoomScale = initialZoom,
+            offset = initialOffset,
+            viewportSize = viewport
+        )!!
+
+        // Slight touch / 40px pan inside overscan buffer -> NO re-render
+        val afterSmallPan = PdfZoomMath.computeVisiblePageRect(
+            itemTopInLazyColumnPx = 0f,
+            pageBaseWidthPx = 720f,
+            pageBaseHeightPx = 1000f,
+            zoomScale = initialZoom,
+            offset = Offset(-1120f, -1540f),
+            viewportSize = viewport
+        )!!
+        assertFalse(
+            PdfZoomMath.shouldRerenderTile(
+                existingTileRect = spec.tilePageRect,
+                existingTileScale = spec.tileScale,
+                visiblePageRect = afterSmallPan,
+                currentScale = initialZoom
+            )
+        )
+
+        // Small zoom delta (8% <= 12%) inside overscan -> NO re-render
+        assertFalse(
+            PdfZoomMath.shouldRerenderTile(
+                existingTileRect = spec.tilePageRect,
+                existingTileScale = spec.tileScale,
+                visiblePageRect = afterSmallPan,
+                currentScale = initialZoom * 1.08f
+            )
+        )
+
+        // Larger zoom delta (15% > 12%) -> MUST trigger re-render
+        assertTrue(
+            PdfZoomMath.shouldRerenderTile(
+                existingTileRect = spec.tilePageRect,
+                existingTileScale = spec.tileScale,
+                visiblePageRect = afterSmallPan,
+                currentScale = initialZoom * 1.15f
+            )
+        )
+
+        // Pan far outside buffered overscan rect -> MUST trigger re-render
+        val afterLargePan = PdfZoomMath.computeVisiblePageRect(
+            itemTopInLazyColumnPx = 0f,
+            pageBaseWidthPx = 720f,
+            pageBaseHeightPx = 1000f,
+            zoomScale = initialZoom,
+            offset = Offset(-1800f, -1500f),
+            viewportSize = viewport
+        )!!
+        assertTrue(
+            PdfZoomMath.shouldRerenderTile(
+                existingTileRect = spec.tilePageRect,
+                existingTileScale = spec.tileScale,
+                visiblePageRect = afterLargePan,
+                currentScale = initialZoom
+            )
+        )
+    }
+
+    @Test
+    fun restingAtPageBoundaryDoesNotTriggerSpuriousRerender() {
+        val viewport = IntSize(720, 1280)
+        val zoom = 3.0f
+        // Resting at top-left corner of page (offset = 0,0)
+        val spec = PdfZoomMath.computeOverscanTileSpec(
+            pageIndex = 0,
+            itemTopInLazyColumnPx = 0f,
+            pageBaseWidthPx = 720f,
+            pageBaseHeightPx = 1000f,
+            zoomScale = zoom,
+            offset = Offset.Zero,
+            viewportSize = viewport
+        )!!
+        assertEquals(0f, spec.tilePageRect.left, 0.0001f)
+        assertEquals(0f, spec.tilePageRect.top, 0.0001f)
+
+        val visible = PdfZoomMath.computeVisiblePageRect(
+            itemTopInLazyColumnPx = 0f,
+            pageBaseWidthPx = 720f,
+            pageBaseHeightPx = 1000f,
+            zoomScale = zoom,
+            offset = Offset.Zero,
+            viewportSize = viewport
+        )!!
+        assertFalse(
+            PdfZoomMath.shouldRerenderTile(
+                existingTileRect = spec.tilePageRect,
+                existingTileScale = spec.tileScale,
+                visiblePageRect = visible,
+                currentScale = zoom
+            )
+        )
+    }
+
+    @Test
+    fun projectTileToScreenTracksLivePanAndZoomExactly() {
+        val tileRect = NormalizedPageRect(0.25f, 0.20f, 0.75f, 0.60f)
+        val projected = PdfZoomMath.projectTileToScreen(
+            tilePageRect = tileRect,
+            itemTopInLazyColumnPx = 100f,
+            pageBaseWidthPx = 1000f,
+            pageBaseHeightPx = 1500f,
+            zoomScale = 4f,
+            offset = Offset(-500f, -800f)
+        )
+        // scaledPageW = 4000, scaledPageH = 6000
+        // pageScreenLeft = -500, pageScreenTop = 100 * 4 - 800 = -400
+        assertEquals(-500f + 0.25f * 4000f, projected.dstLeftPx, 0.01f)
+        assertEquals(-400f + 0.20f * 6000f, projected.dstTopPx, 0.01f)
+        assertEquals(0.50f * 4000f, projected.dstWidthPx, 0.01f)
+        assertEquals(0.40f * 6000f, projected.dstHeightPx, 0.01f)
     }
 
     @Test
     fun tileSpecReturnsNullWhenBelowThresholdOrOffscreen() {
         val viewport = IntSize(1080, 2400)
         assertNull(
-            PdfZoomMath.computeVisibleTileSpec(
+            PdfZoomMath.computeOverscanTileSpec(
                 pageIndex = 0,
                 itemTopInLazyColumnPx = 0f,
                 pageBaseWidthPx = 1080f,
@@ -146,7 +287,7 @@ class PdfRenderingAndZoomTest {
             )
         )
         assertNull(
-            PdfZoomMath.computeVisibleTileSpec(
+            PdfZoomMath.computeOverscanTileSpec(
                 pageIndex = 5,
                 itemTopInLazyColumnPx = 2000f,
                 pageBaseWidthPx = 1080f,

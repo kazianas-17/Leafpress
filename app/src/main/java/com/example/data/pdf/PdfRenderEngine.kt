@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -36,14 +37,13 @@ data class PdfPageMetadata(
 }
 
 /**
- * Full-DPI viewport tile rendered strictly for the visible zoomed region of a PDF page.
+ * Full-DPI overscan tile rendered for a normalized page-space rectangle `[0f..1f]` on a PDF page.
+ * Storing [tilePageRect] and [tileScale] allows live GPU projection during pan/zoom with zero flash.
  */
 data class PdfViewportTile(
     val pageIndex: Int,
-    val screenLeftPx: Float,
-    val screenTopPx: Float,
-    val widthPx: Int,
-    val heightPx: Int,
+    val tilePageRect: RectF,
+    val tileScale: Float,
     val bitmap: Bitmap
 )
 
@@ -114,7 +114,8 @@ internal class PdfBitmapPool(
     fun release(bitmap: Bitmap) {
         if (bitmap.isRecycled || !bitmap.isMutable || bitmap.config != Bitmap.Config.ARGB_8888) return
         val bytes = safeByteCount(bitmap)
-        if (bytes <= 0 || bytes > maxPoolBytes / 2) return
+        val maxSingleBitmapBytes = maxPoolBytes.coerceAtMost(18 * 1024 * 1024)
+        if (bytes <= 0 || bytes > maxSingleBitmapBytes) return
         synchronized(lock) {
             if (available.any { it === bitmap } || quarantine.any { it === bitmap }) return
             insertAvailableLocked(bitmap, bytes)
@@ -128,7 +129,8 @@ internal class PdfBitmapPool(
     fun releaseAfterQuarantine(bitmap: Bitmap) {
         if (bitmap.isRecycled || !bitmap.isMutable || bitmap.config != Bitmap.Config.ARGB_8888) return
         val bytes = safeByteCount(bitmap)
-        if (bytes <= 0 || bytes > maxPoolBytes / 2) return
+        val maxSingleBitmapBytes = maxPoolBytes.coerceAtMost(18 * 1024 * 1024)
+        if (bytes <= 0 || bytes > maxSingleBitmapBytes) return
         synchronized(lock) {
             if (available.any { it === bitmap } || quarantine.any { it === bitmap }) return
             quarantine.addLast(bitmap)
@@ -209,8 +211,8 @@ class PdfRenderEngine(private val context: Context) : Closeable {
 
     private val bitmapPool = PdfBitmapPool(
         maxPoolEntries = 8,
-        maxPoolBytes = ((Runtime.getRuntime().maxMemory() / 16L)
-            .coerceIn(8L * 1024L * 1024L, 24L * 1024L * 1024L)).toInt()
+        maxPoolBytes = ((Runtime.getRuntime().maxMemory() / 12L)
+            .coerceIn(16L * 1024L * 1024L, 32L * 1024L * 1024L)).toInt()
     )
 
     private val bitmapCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
@@ -387,41 +389,58 @@ class PdfRenderEngine(private val context: Context) : Closeable {
     }
 
     /**
-     * Renders ONLY the currently visible viewport region of a zoomed PDF page at true full screen DPI
-     * using an affine [Matrix] and `destClip`.
+     * Renders a normalized page-space region [tilePageRect] (`[0f..1f]` on the PDF page) into an
+     * ARGB_8888 tile bitmap capped safely at 2048px on the longest side.
      *
-     * The resulting bitmap is strictly clamped to screen pixel dimensions (`maxViewportWidthPx` x
-     * `maxViewportHeightPx`) so memory remains bounded even at 6x-8x zoom.
+     * Computes the affine [Matrix] directly from PDF page points (`srcLeftPts..srcRightPts`,
+     * `srcTopPts..srcBottomPts`) -> `(0..safeW, 0..safeH)` via `postTranslate(-srcLeftPts, -srcTopPts)`
+     * followed by `postScale(scaleX, scaleY)` so extreme zoom levels up to 800% (8x) remain
+     * razor-sharp with zero integer overflow or skipped renders.
      */
     suspend fun renderViewportTile(
         uriString: String,
         pageIndex: Int,
-        pageBaseWidthPx: Float,
-        zoomScale: Float,
-        cropOffsetXPx: Float,
-        cropOffsetYPx: Float,
-        tileWidthPx: Int,
-        tileHeightPx: Int,
-        screenLeftPx: Float,
-        screenTopPx: Float,
-        maxViewportWidthPx: Int,
-        maxViewportHeightPx: Int
+        tilePageRect: RectF,
+        tileScale: Float,
+        bitmapWidthPx: Int,
+        bitmapHeightPx: Int
     ): PdfViewportTile? = withContext(renderDispatcher) {
-        if (pageBaseWidthPx <= 0f || zoomScale <= 1.0f) return@withContext null
-        val safeW = tileWidthPx.coerceIn(1, maxViewportWidthPx.coerceAtLeast(1))
-        val safeH = tileHeightPx.coerceIn(1, maxViewportHeightPx.coerceAtLeast(1))
+        if (tileScale <= 1.0f || bitmapWidthPx < 2 || bitmapHeightPx < 2) return@withContext null
+
+        val normLeft = tilePageRect.left.coerceIn(0f, 1f)
+        val normTop = tilePageRect.top.coerceIn(0f, 1f)
+        val normRight = tilePageRect.right.coerceIn(normLeft, 1f)
+        val normBottom = tilePageRect.bottom.coerceIn(normTop, 1f)
+        val normW = normRight - normLeft
+        val normH = normBottom - normTop
+        if (normW <= 0.0001f || normH <= 0.0001f) return@withContext null
+
+        val safeW = bitmapWidthPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
+        val safeH = bitmapHeightPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
 
         renderMutex.withLock {
             val renderer = getOrOpenRendererLocked(uriString) ?: return@withLock null
             if (pageIndex < 0 || pageIndex >= renderer.pageCount) return@withLock null
 
             renderer.openPage(pageIndex).use { page ->
-                val baseScale = pageBaseWidthPx / page.width.coerceAtLeast(1).toFloat()
-                val totalScale = baseScale * zoomScale
+                val pageW = page.width.coerceAtLeast(1).toFloat()
+                val pageH = page.height.coerceAtLeast(1).toFloat()
+
+                val srcLeftPts = normLeft * pageW
+                val srcTopPts = normTop * pageH
+                val srcWidthPts = normW * pageW
+                val srcHeightPts = normH * pageH
+                if (srcWidthPts <= 0.0005f || srcHeightPts <= 0.0005f) return@withLock null
+
+                val scaleX = safeW.toFloat() / srcWidthPts
+                val scaleY = safeH.toFloat() / srcHeightPts
+                if (!scaleX.isFinite() || !scaleY.isFinite() || scaleX <= 0f || scaleY <= 0f) {
+                    return@withLock null
+                }
 
                 val transformMatrix = Matrix().apply {
-                    setScale(totalScale, totalScale)
-                    postTranslate(-cropOffsetXPx, -cropOffsetYPx)
+                    postTranslate(-srcLeftPts, -srcTopPts)
+                    postScale(scaleX, scaleY)
                 }
                 val destClip = Rect(0, 0, safeW, safeH)
 
@@ -437,14 +456,16 @@ class PdfRenderEngine(private val context: Context) : Closeable {
 
                 PdfViewportTile(
                     pageIndex = pageIndex,
-                    screenLeftPx = screenLeftPx,
-                    screenTopPx = screenTopPx,
-                    widthPx = safeW,
-                    heightPx = safeH,
+                    tilePageRect = RectF(normLeft, normTop, normRight, normBottom),
+                    tileScale = tileScale,
                     bitmap = tileBitmap
                 )
             }
         }
+    }
+
+    companion object {
+        const val MAX_TILE_DIMENSION_PX = 2048
     }
 
     /**

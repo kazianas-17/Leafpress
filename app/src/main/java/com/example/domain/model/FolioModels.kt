@@ -115,6 +115,30 @@ data class RecentDocument(
             }
             else -> "${readingProgressPercent}% read"
         }
+
+    /** Compact single-line progress label for 2-column book grid cards (e.g., "P. 1/3 · 33%"). */
+    val compactProgressSummary: String
+        get() = when (type) {
+            DocumentType.PDF -> {
+                val total = pageCount.coerceAtLeast(1)
+                val current = (lastPageIndex + 1).coerceIn(1, total)
+                "P. $current/$total · ${readingProgressPercent}%"
+            }
+            DocumentType.EPUB -> {
+                if (isOnEpubCover) {
+                    "Cover"
+                } else {
+                    val totalChapters = pageCount.coerceAtLeast(1)
+                    val chapterNum = if (!coverImagePath.isNullOrBlank()) {
+                        lastPageIndex.coerceIn(1, totalChapters)
+                    } else {
+                        (lastPageIndex + 1).coerceIn(1, totalChapters)
+                    }
+                    "Ch. $chapterNum/$totalChapters · ${readingProgressPercent}%"
+                }
+            }
+            else -> "${readingProgressPercent}% read"
+        }
 }
 
 data class BookBookmark(

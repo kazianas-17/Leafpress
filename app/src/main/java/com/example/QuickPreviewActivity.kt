@@ -361,20 +361,14 @@ private fun QuickPreviewPdfBody(
                         targetWidthPx = targetWidthPx
                     )
                 },
-                renderViewportTile = { pageIndex, pageBaseW, zoom, cropX, cropY, tileW, tileH, screenL, screenT, maxW, maxH ->
+                renderViewportTile = { pageIndex, tilePageRect, tileScale, bitmapW, bitmapH ->
                     container.renderEngine.renderViewportTile(
                         uriString = uriString,
                         pageIndex = pageIndex,
-                        pageBaseWidthPx = pageBaseW,
-                        zoomScale = zoom,
-                        cropOffsetXPx = cropX,
-                        cropOffsetYPx = cropY,
-                        tileWidthPx = tileW,
-                        tileHeightPx = tileH,
-                        screenLeftPx = screenL,
-                        screenTopPx = screenT,
-                        maxViewportWidthPx = maxW,
-                        maxViewportHeightPx = maxH
+                        tilePageRect = tilePageRect,
+                        tileScale = tileScale,
+                        bitmapWidthPx = bitmapW,
+                        bitmapHeightPx = bitmapH
                     )
                 },
                 onReleaseTileBitmap = { bmp -> container.renderEngine.releaseTileBitmap(bmp) },

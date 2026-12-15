@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -74,6 +75,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.pdf.PdfRenderEngine
@@ -81,6 +84,7 @@ import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.absoluteValue
 
 private enum class BooksShelfFilter(val label: String) {
     ALL("All Books"),
@@ -186,6 +190,7 @@ fun BooksScreen(
                     item(span = { GridItemSpan(maxLineSpan) }, key = "books_filter_row") {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(end = 16.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             items(BooksShelfFilter.entries) { filter ->
@@ -322,7 +327,16 @@ private fun CurrentlyReadingCarousel(
                 renderEngine = renderEngine,
                 onResume = { onResume(book) },
                 onShare = { onShare(book) },
-                onRequestDelete = { onRequestDelete(book) }
+                onRequestDelete = { onRequestDelete(book) },
+                modifier = Modifier.graphicsLayer {
+                    val pageOffset = (
+                        (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                        ).absoluteValue.coerceIn(0f, 1f)
+                    val scale = lerp(0.92f, 1f, 1f - pageOffset)
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = lerp(0.72f, 1f, 1f - pageOffset)
+                }
             )
         }
 
@@ -369,7 +383,8 @@ private fun CurrentlyReadingHeroCard(
     renderEngine: PdfRenderEngine,
     onResume: () -> Unit,
     onShare: () -> Unit,
-    onRequestDelete: () -> Unit
+    onRequestDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Card(
         onClick = onResume,
@@ -377,80 +392,97 @@ private fun CurrentlyReadingHeroCard(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .height(216.dp)
             .testTag("books_currently_reading_card_${book.id}")
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Hero Book Cover with neat top-start format badge so header row never crowds on narrow screens
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, top = 16.dp, bottom = 16.dp, end = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .width(100.dp)
+                    .height(150.dp)
+                    .shadow(6.dp, RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(12.dp))
             ) {
                 BookCoverArtwork(
                     book = book,
                     renderEngine = renderEngine,
-                    modifier = Modifier
-                        .width(92.dp)
-                        .height(134.dp)
-                        .shadow(6.dp, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
+                    modifier = Modifier.fillMaxSize()
                 )
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    shape = CircleShape,
+                    color = if (book.type == DocumentType.EPUB) {
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f)
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
                 ) {
+                    Text(
+                        text = book.type.name,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = if (book.type == DocumentType.EPUB) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Text(
+                            text = "CURRENTLY READING",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                letterSpacing = 0.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "CURRENTLY READING",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = if (book.type == DocumentType.EPUB) {
-                                    MaterialTheme.colorScheme.tertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                }
-                            ) {
-                                Text(
-                                    text = book.type.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (book.type == DocumentType.EPUB) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    },
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
+                        )
 
                         BookOverflowMenuButton(
                             testTagSuffix = "carousel_${book.id}",
                             onShare = onShare,
-                            onRequestDelete = onRequestDelete
+                            onRequestDelete = onRequestDelete,
+                            buttonSize = 32.dp,
+                            iconSize = 20.dp
                         )
                     }
 
                     Text(
                         text = book.cleanBookTitle(),
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -464,7 +496,9 @@ private fun CurrentlyReadingHeroCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
 
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         LinearProgressIndicator(
                             progress = { book.readingProgress },
@@ -483,21 +517,24 @@ private fun CurrentlyReadingHeroCard(
                         )
                     }
 
-                    Spacer(Modifier.height(2.dp))
-
                     Button(
                         onClick = onResume,
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("books_resume_button_${book.id}")
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("books_resume_button_${book.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.PlayArrow,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_resume))
+                        Text(
+                            text = stringResource(R.string.action_resume),
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
                 }
             }
@@ -591,8 +628,9 @@ private fun BookCoverGridCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, top = 8.dp, bottom = 10.dp, end = 2.dp),
-                verticalAlignment = Alignment.Top
+                    .padding(start = 12.dp, top = 8.dp, bottom = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -607,18 +645,20 @@ private fun BookCoverGridCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = book.progressSummary,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = book.compactProgressSummary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
 
                 BookOverflowMenuButton(
                     testTagSuffix = "grid_${book.id}",
                     onShare = onShare,
-                    onRequestDelete = onRequestDelete
+                    onRequestDelete = onRequestDelete,
+                    buttonSize = 32.dp,
+                    iconSize = 20.dp
                 )
             }
         }

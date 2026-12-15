@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -71,6 +73,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.data.pdf.PdfPageMetadata
 import com.example.data.pdf.PdfViewportTile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -107,16 +110,10 @@ fun ZoomablePdfViewer(
     modifier: Modifier = Modifier,
     renderViewportTile: (suspend (
         pageIndex: Int,
-        pageBaseWidthPx: Float,
-        zoomScale: Float,
-        cropOffsetXPx: Float,
-        cropOffsetYPx: Float,
-        tileWidthPx: Int,
-        tileHeightPx: Int,
-        screenLeftPx: Float,
-        screenTopPx: Float,
-        maxViewportWidthPx: Int,
-        maxViewportHeightPx: Int
+        tilePageRect: RectF,
+        tileScale: Float,
+        bitmapWidthPx: Int,
+        bitmapHeightPx: Int
     ) -> PdfViewportTile?)? = null,
     onReleaseTileBitmap: (Bitmap) -> Unit = {},
     onPrefetchAdjacent: (currentPage: Int, targetWidthPx: Int) -> Unit = { _, _ -> },
@@ -145,8 +142,10 @@ fun ZoomablePdfViewer(
     var panOffset by remember(docKey) { mutableStateOf(Offset.Zero) }
     var showZoomPill by remember(docKey) { mutableStateOf(false) }
 
-    // High-DPI viewport tiles rendered strictly for visible zoomed regions
-    var activeTiles by remember(docKey) { mutableStateOf<List<PdfViewportTile>>(emptyList()) }
+    // Double-buffered overscan high-DPI viewport tiles keyed by pageIndex.
+    // NEVER cleared on touch/pan/zoom start — existing crisp tiles stay projected live on screen
+    // and are swapped atomically only AFTER background rendering finishes.
+    var activeTiles by remember(docKey) { mutableStateOf<Map<Int, PdfViewportTile>>(emptyMap()) }
 
     // Fast-scroll & interactive page chip visibility (hidden while quietly reading, auto-hides after ~2.5s)
     var isNavChromeVisible by remember(docKey) { mutableStateOf(false) }
@@ -163,19 +162,29 @@ fun ZoomablePdfViewer(
     val latestReleaseTile by rememberUpdatedState(onReleaseTileBitmap)
     val latestSuppressTile by rememberUpdatedState(suppressTileForPage)
 
-    // Safely detach and recycle tile bitmaps back to BitmapPool after Compose finishes the frame
-    fun scheduleReleaseTiles(oldTiles: List<PdfViewportTile>) {
+    // Safely detach and recycle superseded tile bitmaps back to BitmapPool one frame after swap
+    fun scheduleReleaseTiles(oldTiles: Collection<PdfViewportTile>) {
         if (oldTiles.isEmpty()) return
+        val toRelease = oldTiles.toList()
         scope.launch {
             withFrameNanos { }
-            oldTiles.forEach { tile -> latestReleaseTile(tile.bitmap) }
+            toRelease.forEach { tile -> latestReleaseTile(tile.bitmap) }
         }
     }
 
     DisposableEffect(docKey) {
         onDispose {
-            activeTiles.forEach { latestReleaseTile(it.bitmap) }
-            activeTiles = emptyList()
+            activeTiles.values.forEach { latestReleaseTile(it.bitmap) }
+            activeTiles = emptyMap()
+        }
+    }
+
+    // Clear cached tiles only when the underlying PDF document version actually changes (e.g. after Save)
+    LaunchedEffect(docKey, documentVersion) {
+        if (activeTiles.isNotEmpty()) {
+            val stale = activeTiles.values
+            activeTiles = emptyMap()
+            scheduleReleaseTiles(stale)
         }
     }
 
@@ -238,7 +247,8 @@ fun ZoomablePdfViewer(
         }
     }
 
-    // Full-DPI Viewport Tile Rendering (~120ms debounce after pinch/pan settles when scale > 1.15f)
+    // Double-buffered overscan high-DPI tile rendering (zero blurry flash on touch/pan/zoom).
+    // Existing sharp tiles stay visible and mapped live onto screen until background render completes.
     LaunchedEffect(
         docKey,
         documentVersion,
@@ -249,13 +259,6 @@ fun ZoomablePdfViewer(
         gesturesDisabled,
         pages.size
     ) {
-        // Clear any stale tiles immediately whenever zoom, pan, scroll, or orientation changes
-        if (activeTiles.isNotEmpty()) {
-            val stale = activeTiles
-            activeTiles = emptyList()
-            scheduleReleaseTiles(stale)
-        }
-
         val tileRenderer = latestRenderTile
         if (tileRenderer == null ||
             gesturesDisabled ||
@@ -264,57 +267,173 @@ fun ZoomablePdfViewer(
             viewportSize.height <= 0 ||
             pages.isEmpty()
         ) {
+            if (activeTiles.isNotEmpty()) {
+                val stale = activeTiles.values
+                activeTiles = emptyMap()
+                scheduleReleaseTiles(stale)
+            }
             return@LaunchedEffect
         }
 
-        delay(120L)
-        ensureActive()
+        // Fast check: if all currently visible pages are already covered inside their buffered
+        // overscan tiles and zoom scale stayed within 12%, do zero work and touch nothing.
+        val initialLayout = listState.layoutInfo
+        val initialViewportStart = initialLayout.viewportStartOffset
+        val initialVwPx = viewportSize.width.toFloat().coerceAtLeast(1f)
+        var needsRefresh = false
 
-        val layoutInfo = listState.layoutInfo
-        val viewportStartOffset = layoutInfo.viewportStartOffset
-        val renderedTiles = mutableListOf<PdfViewportTile>()
-
-        for (itemInfo in layoutInfo.visibleItemsInfo) {
-            ensureActive()
+        for (itemInfo in initialLayout.visibleItemsInfo) {
             val pageIdx = itemInfo.index
             if (pageIdx !in pages.indices) continue
-            if (latestSuppressTile(pageIdx)) continue
+            if (latestSuppressTile(pageIdx)) {
+                if (activeTiles.containsKey(pageIdx)) {
+                    needsRefresh = true
+                    break
+                }
+                continue
+            }
 
             val pageMeta = pages[pageIdx]
             val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
-            val baseHeightPx = viewportWidthPx / aspectRatio
-            val itemTopInLazyColumnPx = (itemInfo.offset - viewportStartOffset).toFloat()
+            val baseHeightPx = initialVwPx / aspectRatio
+            val itemTopPx = (itemInfo.offset - initialViewportStart).toFloat()
 
-            val spec = PdfZoomMath.computeVisibleTileSpec(
-                pageIndex = pageIdx,
-                itemTopInLazyColumnPx = itemTopInLazyColumnPx,
-                pageBaseWidthPx = viewportWidthPx,
+            val visibleRect = PdfZoomMath.computeVisiblePageRect(
+                itemTopInLazyColumnPx = itemTopPx,
+                pageBaseWidthPx = initialVwPx,
                 pageBaseHeightPx = baseHeightPx,
                 zoomScale = zoomScale,
                 offset = panOffset,
                 viewportSize = viewportSize
             ) ?: continue
 
-            val tile = tileRenderer(
-                spec.pageIndex,
-                viewportWidthPx,
-                zoomScale,
-                spec.cropOffsetXPx,
-                spec.cropOffsetYPx,
-                spec.tileWidthPx,
-                spec.tileHeightPx,
-                spec.screenLeftPx,
-                spec.screenTopPx,
-                viewportSize.width,
-                viewportSize.height
-            )
-            if (tile != null) {
-                renderedTiles.add(tile)
+            val existing = activeTiles[pageIdx]
+            val existingNormRect = existing?.takeUnless { it.bitmap.isRecycled }?.let { tile ->
+                NormalizedPageRect(
+                    left = tile.tilePageRect.left,
+                    top = tile.tilePageRect.top,
+                    right = tile.tilePageRect.right,
+                    bottom = tile.tilePageRect.bottom
+                )
+            }
+            if (PdfZoomMath.shouldRerenderTile(
+                    existingTileRect = existingNormRect,
+                    existingTileScale = existing?.tileScale ?: 0f,
+                    visiblePageRect = visibleRect,
+                    currentScale = zoomScale
+                )
+            ) {
+                needsRefresh = true
+                break
             }
         }
 
+        if (!needsRefresh) {
+            return@LaunchedEffect
+        }
+
+        // Debounce ~100ms while keeping currently sharp tiles projected live on screen
+        delay(100L)
         ensureActive()
-        activeTiles = renderedTiles
+
+        val liveViewport = latestViewportSize
+        val liveZoom = latestZoom
+        val livePan = latestPan
+        if (liveViewport.width <= 0 || liveViewport.height <= 0 || liveZoom <= PdfZoomMath.TILE_ZOOM_THRESHOLD) {
+            return@LaunchedEffect
+        }
+
+        val liveVwPx = liveViewport.width.toFloat().coerceAtLeast(1f)
+        val layoutInfo = listState.layoutInfo
+        val viewportStartOffset = layoutInfo.viewportStartOffset
+        val currentMap = activeTiles
+        val nextTiles = LinkedHashMap<Int, PdfViewportTile>()
+        val newlyRendered = mutableListOf<PdfViewportTile>()
+
+        try {
+            for (itemInfo in layoutInfo.visibleItemsInfo) {
+                ensureActive()
+                val pageIdx = itemInfo.index
+                if (pageIdx !in pages.indices) continue
+                if (latestSuppressTile(pageIdx)) continue
+
+                val pageMeta = pages[pageIdx]
+                val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
+                val baseHeightPx = liveVwPx / aspectRatio
+                val itemTopPx = (itemInfo.offset - viewportStartOffset).toFloat()
+
+                val visibleRect = PdfZoomMath.computeVisiblePageRect(
+                    itemTopInLazyColumnPx = itemTopPx,
+                    pageBaseWidthPx = liveVwPx,
+                    pageBaseHeightPx = baseHeightPx,
+                    zoomScale = liveZoom,
+                    offset = livePan,
+                    viewportSize = liveViewport
+                ) ?: continue
+
+                val existing = currentMap[pageIdx]?.takeUnless { it.bitmap.isRecycled }
+                val existingNormRect = existing?.let { tile ->
+                    NormalizedPageRect(
+                        left = tile.tilePageRect.left,
+                        top = tile.tilePageRect.top,
+                        right = tile.tilePageRect.right,
+                        bottom = tile.tilePageRect.bottom
+                    )
+                }
+
+                if (existing != null && !PdfZoomMath.shouldRerenderTile(
+                        existingTileRect = existingNormRect,
+                        existingTileScale = existing.tileScale,
+                        visiblePageRect = visibleRect,
+                        currentScale = liveZoom
+                    )
+                ) {
+                    nextTiles[pageIdx] = existing
+                    continue
+                }
+
+                val spec = PdfZoomMath.computeOverscanTileSpec(
+                    pageIndex = pageIdx,
+                    itemTopInLazyColumnPx = itemTopPx,
+                    pageBaseWidthPx = liveVwPx,
+                    pageBaseHeightPx = baseHeightPx,
+                    zoomScale = liveZoom,
+                    offset = livePan,
+                    viewportSize = liveViewport
+                ) ?: continue
+
+                val rendered = tileRenderer(
+                    spec.pageIndex,
+                    RectF(
+                        spec.tilePageRect.left,
+                        spec.tilePageRect.top,
+                        spec.tilePageRect.right,
+                        spec.tilePageRect.bottom
+                    ),
+                    spec.tileScale,
+                    spec.bitmapWidthPx,
+                    spec.bitmapHeightPx
+                )
+                if (rendered != null) {
+                    newlyRendered.add(rendered)
+                    nextTiles[pageIdx] = rendered
+                } else if (existing != null) {
+                    nextTiles[pageIdx] = existing
+                }
+            }
+
+            ensureActive()
+
+            // Atomic swap on the main thread; recycle only superseded bitmaps one frame later
+            val retainedBitmaps = nextTiles.values.map { it.bitmap }.toSet()
+            val superseded = currentMap.values.filter { it.bitmap !in retainedBitmaps }
+            activeTiles = nextTiles
+            scheduleReleaseTiles(superseded)
+        } catch (cancel: CancellationException) {
+            // Recycle any freshly rendered uncommitted bitmaps so rapid gestures never leak memory
+            newlyRendered.forEach { latestReleaseTile(it.bitmap) }
+            throw cancel
+        }
     }
 
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
@@ -514,23 +633,62 @@ fun ZoomablePdfViewer(
                 }
             }
 
-            // Full-DPI Screen-Space Viewport Tile Overlay (sharp vector rendering at up to 6x zoom)
-            if (activeTiles.isNotEmpty() && zoomScale > PdfZoomMath.TILE_ZOOM_THRESHOLD && !gesturesDisabled) {
+            // Double-Buffered Overscan High-DPI Tile Overlay projected live with zoom/pan/scroll
+            if (activeTiles.isNotEmpty() &&
+                zoomScale > PdfZoomMath.TILE_ZOOM_THRESHOLD &&
+                !gesturesDisabled &&
+                viewportSize.width > 0
+            ) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .clipToBounds()
                 ) {
-                    for (tile in activeTiles) {
+                    val layoutInfo = listState.layoutInfo
+                    val viewportStartOffset = layoutInfo.viewportStartOffset
+
+                    for (itemInfo in layoutInfo.visibleItemsInfo) {
+                        val pageIdx = itemInfo.index
+                        if (pageIdx !in pages.indices) continue
+                        val tile = activeTiles[pageIdx] ?: continue
                         val bmp = tile.bitmap
-                        if (!bmp.isRecycled) {
+                        if (bmp.isRecycled) continue
+
+                        val pageMeta = pages[pageIdx]
+                        val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
+                        val baseHeightPx = viewportWidthPx / aspectRatio
+                        val itemTopPx = (itemInfo.offset - viewportStartOffset).toFloat()
+
+                        val projected = PdfZoomMath.projectTileToScreen(
+                            tilePageRect = NormalizedPageRect(
+                                left = tile.tilePageRect.left,
+                                top = tile.tilePageRect.top,
+                                right = tile.tilePageRect.right,
+                                bottom = tile.tilePageRect.bottom
+                            ),
+                            itemTopInLazyColumnPx = itemTopPx,
+                            pageBaseWidthPx = viewportWidthPx,
+                            pageBaseHeightPx = baseHeightPx,
+                            zoomScale = zoomScale,
+                            offset = panOffset
+                        )
+
+                        clipRect(
+                            left = projected.pageScreenLeftPx.coerceAtLeast(0f),
+                            top = projected.pageScreenTopPx.coerceAtLeast(0f),
+                            right = projected.pageScreenRightPx.coerceAtMost(size.width),
+                            bottom = projected.pageScreenBottomPx.coerceAtMost(size.height)
+                        ) {
                             drawImage(
                                 image = bmp.asImageBitmap(),
                                 dstOffset = IntOffset(
-                                    x = tile.screenLeftPx.roundToInt(),
-                                    y = tile.screenTopPx.roundToInt()
+                                    x = projected.dstLeftPx.roundToInt(),
+                                    y = projected.dstTopPx.roundToInt()
                                 ),
-                                dstSize = IntSize(tile.widthPx, tile.heightPx),
+                                dstSize = IntSize(
+                                    width = projected.dstWidthPx.roundToInt().coerceAtLeast(1),
+                                    height = projected.dstHeightPx.roundToInt().coerceAtLeast(1)
+                                ),
                                 colorFilter = pageColorFilter
                             )
                         }
