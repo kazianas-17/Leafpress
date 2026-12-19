@@ -1,0 +1,115 @@
+name: Build WordCraft Native Engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      wordcraft_ref:
+        description: "Pinned storytold/wordcraft git tag or commit"
+        required: true
+        default: "v0.21.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Leafpress
+        uses: actions/checkout@v4
+
+      - name: Checkout Pinned WordCraft Source
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/wordcraft
+          ref: ${{ inputs.wordcraft_ref || 'v0.21.0' }}
+          path: wordcraft-src
+          fetch-depth: 1
+
+      - name: Inject Leafpress JNI Bridge Into WordCraft Workspace
+        run: |
+          rm -rf wordcraft-src/apps/leafpress-word-bridge
+          cp -r engine/word-bridge wordcraft-src/apps/leafpress-word-bridge
+          ls -la wordcraft-src/apps/leafpress-word-bridge
+
+      - name: Install Rust Toolchain and Android Targets
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android
+
+      - name: Install cargo-ndk 4.1.2
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - name: Setup Android NDK 29
+        uses: android-actions/setup-android@v3
+      - name: Install NDK 29.0.14206865
+        run: |
+          yes | sdkmanager "ndk;29.0.14206865" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - name: Build libleafpress_word.so for All ABIs (16KB Aligned)
+        working-directory: wordcraft-src
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          mkdir -p ../prebuilt/jniLibs
+          cargo ndk \
+            --platform 24 \
+            -t armeabi-v7a \
+            -t arm64-v8a \
+            -t x86_64 \
+            -o ../prebuilt/jniLibs \
+            build -p leafpress-word-bridge --release
+
+      - name: Print WordCraft API Hints If Compile Fails
+        if: failure()
+        run: |
+          echo "=== apps/wordcraft-cli/src/main.rs (convert path) ==="
+          grep -n -C 15 -E "Session::|exportPdf|file\.open|fn convert" wordcraft-src/apps/wordcraft-cli/src/main.rs || true
+          echo "=== crates/engine/src/session/run.rs (first 40 lines) ==="
+          head -n 40 wordcraft-src/crates/engine/src/session/run.rs || true
+
+      - name: Bundle Open Metric-Compatible & Bangla Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            fonts-crosextra-carlito \
+            fonts-crosextra-caladea \
+            fonts-liberation2 \
+            fonts-noto-core
+          mkdir -p prebuilt/word-fonts
+          find /usr/share/fonts -type f \( \
+            -iname "Carlito-*.ttf" -o \
+            -iname "Caladea-*.ttf" -o \
+            -iname "Liberation*.ttf" -o \
+            -iname "NotoSansBengali-Regular.ttf" -o \
+            -iname "NotoSansBengali-Bold.ttf" \
+          \) -exec cp {} prebuilt/word-fonts/ \;
+          ls -lh prebuilt/jniLibs/*/*.so
+          ls -lh prebuilt/word-fonts/
+
+      - name: Package Native Engine & Fonts
+        run: |
+          tar -czf leafpress-word-engine.tar.gz prebuilt
+
+      - name: Publish to word-engine-prebuilt Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view word-engine-prebuilt >/dev/null 2>&1; then
+            gh release upload word-engine-prebuilt leafpress-word-engine.tar.gz --clobber
+          else
+            gh release create word-engine-prebuilt leafpress-word-engine.tar.gz \
+              --title "WordCraft Native Engine (Prebuilt)" \
+              --notes "Prebuilt libleafpress_word.so binaries and open document fonts compiled from storytold/wordcraft ${{ inputs.wordcraft_ref || 'v0.21.0' }}." \
+              --prerelease
+          fi
