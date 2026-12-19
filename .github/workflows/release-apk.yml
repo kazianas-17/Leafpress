@@ -33,7 +33,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
               
-              - name: Fetch Prebuilt WordCraft Engine & Fonts
+      - name: Fetch Prebuilt WordCraft Engine & Fonts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

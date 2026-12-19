@@ -49,13 +49,13 @@ jobs:
         with:
           tool: cargo-ndk@4.1.2
 
-            - name: Install Android NDK 29
+      - name: Install Android NDK 29
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
           set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
-          NDK_PKG=$("$SDKMANAGER" --list | grep -oE 'ndk;29\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+          NDK_PKG=$("$SDKMANAGER" --list | grep -oE 'ndk;29\.[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)
           if [ -z "$NDK_PKG" ]; then
             NDK_PKG=$("$SDKMANAGER" --list | grep -oE 'ndk;[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
           fi
@@ -66,7 +66,6 @@ jobs:
           NDK_DIR="$ANDROID_HOME/ndk/$NDK_VER"
           test -d "$NDK_DIR"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
-
 
       - name: Build libleafpress_word.so for All ABIs (16KB Aligned)
         working-directory: wordcraft-src
@@ -82,7 +81,7 @@ jobs:
             -o ../prebuilt/jniLibs \
             build -p leafpress-word-bridge --release
 
-            - name: Print WordCraft API Hints If Compile Fails
+      - name: Print WordCraft API Hints If Compile Fails
         if: failure()
         run: |
           echo "=== crates/engine/src/lib.rs ==="
