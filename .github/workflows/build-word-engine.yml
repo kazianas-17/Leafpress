@@ -49,12 +49,24 @@ jobs:
         with:
           tool: cargo-ndk@4.1.2
 
-      - name: Setup Android NDK 29
-        uses: android-actions/setup-android@v3
-      - name: Install NDK 29.0.14206865
+            - name: Install Android NDK 29
         run: |
-          yes | sdkmanager "ndk;29.0.14206865" >/dev/null
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          NDK_PKG=$("$SDKMANAGER" --list | grep -oE 'ndk;29\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+          if [ -z "$NDK_PKG" ]; then
+            NDK_PKG=$("$SDKMANAGER" --list | grep -oE 'ndk;[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+          fi
+          echo "Installing $NDK_PKG"
+          yes | "$SDKMANAGER" "$NDK_PKG" >/dev/null
+          set -o pipefail
+          NDK_VER="${NDK_PKG#ndk;}"
+          NDK_DIR="$ANDROID_HOME/ndk/$NDK_VER"
+          test -d "$NDK_DIR"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
 
       - name: Build libleafpress_word.so for All ABIs (16KB Aligned)
         working-directory: wordcraft-src
@@ -70,13 +82,16 @@ jobs:
             -o ../prebuilt/jniLibs \
             build -p leafpress-word-bridge --release
 
-      - name: Print WordCraft API Hints If Compile Fails
+            - name: Print WordCraft API Hints If Compile Fails
         if: failure()
         run: |
-          echo "=== apps/wordcraft-cli/src/main.rs (convert path) ==="
-          grep -n -C 15 -E "Session::|exportPdf|file\.open|fn convert" wordcraft-src/apps/wordcraft-cli/src/main.rs || true
-          echo "=== crates/engine/src/session/run.rs (first 40 lines) ==="
-          head -n 40 wordcraft-src/crates/engine/src/session/run.rs || true
+          echo "=== crates/engine/src/lib.rs ==="
+          cat wordcraft-src/crates/engine/src/lib.rs || true
+          echo "=== crates/engine/src/io ==="
+          ls -la wordcraft-src/crates/engine/src/io* || true
+          grep -rn "pub fn " wordcraft-src/crates/engine/src/io* || true
+          echo "=== wordcraft-cli PDF export ==="
+          grep -rn -C 10 -i "pdf" wordcraft-src/apps/wordcraft-cli/src/ || true
 
       - name: Bundle Open Metric-Compatible & Bangla Fonts
         run: |

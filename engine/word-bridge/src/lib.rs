@@ -17,7 +17,7 @@ fn convert_document(input_path: &str, output_path: &str, font_dir: &str) -> Resu
         });
     }
 
-    let mut session = Session::new();
+       let mut session = Session::new(wordcraft_doc::Document::default());
 
     session
         .run("file.open", json!({ "path": input_path }))
