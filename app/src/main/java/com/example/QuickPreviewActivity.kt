@@ -12,20 +12,33 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,12 +51,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,8 +67,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -63,18 +80,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FolioContainer
 import com.example.data.docx.DocxThemeTokens
 import com.example.data.pdf.PdfPageMetadata
+import com.example.data.pdf.SavedPdfResult
 import com.example.domain.model.DocumentType
+import com.example.domain.model.isWordFamily
 import com.example.ui.components.ZoomablePdfViewer
 import com.example.ui.theme.FolioTheme
+import com.leafpress.app.engine.WordDocumentConverter
+import com.leafpress.app.engine.WordNativeBridge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 /**
  * Lightweight, zoomable, scrollable Quick Preview Activity launched directly from external apps
- * (WhatsApp, Files, Gmail, Downloads) via ACTION_VIEW for PDF, EPUB, HTML, TXT, Markdown, and DOCX.
+ * (WhatsApp, Files, Gmail, Downloads) via ACTION_VIEW for PDF, EPUB, HTML, TXT, Markdown,
+ * DOC, DOCX, RTF, and ODT.
  *
- * Pinned minimal Top App Bar (Close, filename, overflow menu with "Open in Folio" & "Share")
- * remains always reachable above the document regardless of zoom or scroll state.
+ * Pinned minimal Top App Bar (Close, filename, overflow menu with "Open in Leafpress",
+ * "Export as PDF" when cached Word PDF is ready, and "Share") remains always reachable above
+ * the document regardless of zoom or scroll state.
  */
 class QuickPreviewActivity : ComponentActivity() {
 
@@ -105,7 +132,17 @@ class QuickPreviewActivity : ComponentActivity() {
                     documentType = documentType,
                     container = container,
                     onClose = { finish() },
-                    onShare = { shareIncomingDocument(uri, mimeType, displayName) },
+                    onShare = { cachedPdf ->
+                        if (cachedPdf != null && cachedPdf.exists()) {
+                            shareIncomingDocument(
+                                uri = Uri.fromFile(cachedPdf),
+                                mimeType = "application/pdf",
+                                displayName = displayName.substringBeforeLast('.') + ".pdf"
+                            )
+                        } else {
+                            shareIncomingDocument(uri, mimeType, displayName)
+                        }
+                    },
                     onOpenedInFolio = { doc ->
                         val launchIntent = Intent(this@QuickPreviewActivity, MainActivity::class.java).apply {
                             putExtra(MainActivity.EXTRA_OPEN_DOC_URI, doc.uriString)
@@ -172,14 +209,17 @@ private fun QuickPreviewScreen(
     documentType: DocumentType,
     container: FolioContainer,
     onClose: () -> Unit,
-    onShare: () -> Unit,
+    onShare: (File?) -> Unit,
     onOpenedInFolio: (com.example.domain.model.RecentDocument) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var menuExpanded by remember { mutableStateOf(false) }
     var isImportingToFolio by remember { mutableStateOf(false) }
+    var isExportingPdf by remember { mutableStateOf(false) }
+    var cachedWordPdf by remember { mutableStateOf<File?>(null) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -191,18 +231,35 @@ private fun QuickPreviewScreen(
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(innerPadding)
         ) {
-            if (documentType == DocumentType.PDF) {
-                QuickPreviewPdfBody(
-                    uriString = uri.toString(),
-                    container = container
-                )
-            } else {
-                QuickPreviewRichDocBody(
-                    uriString = uri.toString(),
-                    displayName = displayName,
-                    documentType = documentType,
-                    container = container
-                )
+            when {
+                documentType == DocumentType.PDF -> {
+                    QuickPreviewPdfBody(
+                        uriString = uri.toString(),
+                        container = container
+                    )
+                }
+                documentType.isWordFamily -> {
+                    QuickPreviewWordBody(
+                        uri = uri,
+                        displayName = displayName,
+                        documentType = documentType,
+                        container = container,
+                        onCachedPdfReady = { pdfFile -> cachedWordPdf = pdfFile },
+                        onErrorSnackbar = { err ->
+                            scope.launch {
+                                snackbarHostState.showSnackbar(err)
+                            }
+                        }
+                    )
+                }
+                else -> {
+                    QuickPreviewRichDocBody(
+                        uriString = uri.toString(),
+                        displayName = displayName,
+                        documentType = documentType,
+                        container = container
+                    )
+                }
             }
 
             // Pinned, Always-Visible Top App Bar outside the zoomable/scrollable document viewport
@@ -276,6 +333,64 @@ private fun QuickPreviewScreen(
                                         }
                                     }
                                 )
+                                val readyPdf = cachedWordPdf
+                                if (readyPdf != null && readyPdf.exists()) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.quick_preview_export_pdf)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.PictureAsPdf,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        enabled = !isExportingPdf,
+                                        modifier = Modifier.testTag("quick_preview_export_pdf"),
+                                        onClick = {
+                                            menuExpanded = false
+                                            isExportingPdf = true
+                                            scope.launch {
+                                                try {
+                                                    val saved = withContext(Dispatchers.IO) {
+                                                        val stem = displayName
+                                                            .substringBeforeLast('.')
+                                                            .replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
+                                                            .trim()
+                                                            .ifBlank { "Document" }
+                                                        val exportsDir = File(context.filesDir, "folio_exports").apply { mkdirs() }
+                                                        val outFile = if (File(exportsDir, "$stem.pdf").exists()) {
+                                                            File(exportsDir, "${stem}_${System.currentTimeMillis() % 10000}.pdf")
+                                                        } else {
+                                                            File(exportsDir, "$stem.pdf")
+                                                        }
+                                                        FileInputStream(readyPdf).use { input ->
+                                                            FileOutputStream(outFile).use { out ->
+                                                                input.copyTo(out)
+                                                                out.flush()
+                                                            }
+                                                        }
+                                                        val outUri = Uri.fromFile(outFile).toString()
+                                                        val pageCount = container.renderEngine.getPageCount(outUri).coerceAtLeast(1)
+                                                        SavedPdfResult(
+                                                            uriString = outUri,
+                                                            localFilePath = outFile.absolutePath,
+                                                            displayName = outFile.name,
+                                                            pageCount = pageCount,
+                                                            sizeBytes = outFile.length()
+                                                        )
+                                                    }
+                                                    container.documentRepository.recordSavedPdf(saved)
+                                                    isExportingPdf = false
+                                                    snackbarHostState.showSnackbar("Exported ${saved.displayName}")
+                                                } catch (e: Exception) {
+                                                    isExportingPdf = false
+                                                    snackbarHostState.showSnackbar(
+                                                        "PDF export failed: ${e.message ?: "Error"}"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.quick_preview_share)) },
                                     leadingIcon = {
@@ -287,7 +402,7 @@ private fun QuickPreviewScreen(
                                     modifier = Modifier.testTag("quick_preview_share"),
                                     onClick = {
                                         menuExpanded = false
-                                        onShare()
+                                        onShare(cachedWordPdf)
                                     }
                                 )
                             }
@@ -297,8 +412,186 @@ private fun QuickPreviewScreen(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f)
                     )
                 )
-                if (isImportingToFolio) {
+                if (isImportingToFolio || isExportingPdf) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickPreviewWordBody(
+    uri: Uri,
+    displayName: String,
+    documentType: DocumentType,
+    container: FolioContainer,
+    onCachedPdfReady: (File) -> Unit,
+    onErrorSnackbar: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var retryToken by remember { mutableIntStateOf(0) }
+    var isConverting by remember { mutableStateOf(true) }
+    var cachedPdfFile by remember { mutableStateOf<File?>(null) }
+    var nativeError by remember { mutableStateOf<String?>(null) }
+    var bannerDismissed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uri, retryToken) {
+        isConverting = true
+        cachedPdfFile = null
+        nativeError = null
+        bannerDismissed = false
+
+        if (!WordNativeBridge.isAvailable) {
+            val msg = "Native Word engine is not bundled in this build."
+            nativeError = msg
+            isConverting = false
+            onErrorSnackbar(msg)
+            return@LaunchedEffect
+        }
+
+        val result = WordDocumentConverter.convertToCachedPdf(
+            context = context,
+            uri = uri,
+            displayName = displayName
+        )
+        val pdfFile = result.getOrNull()
+        if (pdfFile != null && pdfFile.exists() && pdfFile.length() > 0L) {
+            cachedPdfFile = pdfFile
+            isConverting = false
+            onCachedPdfReady(pdfFile)
+        } else {
+            val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                ?: "WordCraft PDF conversion failed."
+            nativeError = msg
+            isConverting = false
+            onErrorSnackbar(msg)
+        }
+    }
+
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    when {
+        isConverting -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = stringResource(R.string.word_rendering_layout),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+        cachedPdfFile != null -> {
+            QuickPreviewPdfBody(
+                uriString = Uri.fromFile(cachedPdfFile!!).toString(),
+                container = container
+            )
+        }
+        documentType == DocumentType.DOCX -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                QuickPreviewRichDocBody(
+                    uriString = uri.toString(),
+                    displayName = displayName,
+                    documentType = documentType,
+                    container = container,
+                    extraTopPadding = if (!bannerDismissed && nativeError != null) 60.dp else 0.dp
+                )
+                if (!bannerDismissed && nativeError != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(top = statusTop + 68.dp, start = 12.dp, end = 12.dp)
+                            .zIndex(5f)
+                            .testTag("quick_preview_native_error_banner"),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = nativeError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { bannerDismissed = true }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.cd_close),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Card(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp)
+                        .widthIn(max = 420.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = "Unable to render ${documentType.name}",
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = nativeError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { retryToken++ },
+                            modifier = Modifier.testTag("quick_preview_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_retry))
+                        }
+                    }
                 }
             }
         }
@@ -404,7 +697,8 @@ private fun QuickPreviewRichDocBody(
     uriString: String,
     displayName: String,
     documentType: DocumentType,
-    container: FolioContainer
+    container: FolioContainer,
+    extraTopPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val colorScheme = MaterialTheme.colorScheme
     var styledHtml by remember { mutableStateOf<String?>(null) }
@@ -463,7 +757,7 @@ private fun QuickPreviewRichDocBody(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(top = 64.dp)
+                    .padding(top = 64.dp + extraTopPadding)
                     .testTag("quick_preview_webview"),
                 factory = { ctx ->
                     WebView(ctx).apply {

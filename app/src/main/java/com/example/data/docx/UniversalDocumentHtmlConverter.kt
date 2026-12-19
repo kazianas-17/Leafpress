@@ -99,6 +99,8 @@ class UniversalDocumentHtmlConverter(
                     styledDocumentHtml = docxEngine.buildStyledHtml(body, tokens)
                 )
             }
+            DocumentType.DOC, DocumentType.RTF, DocumentType.ODT ->
+                throw UnsupportedOperationException("${type.name} files require the native WordCraft engine.")
             DocumentType.PDF -> throw IllegalArgumentException("PDF files should use PdfRenderEngine.")
         }
     }

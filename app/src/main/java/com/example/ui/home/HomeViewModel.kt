@@ -8,6 +8,7 @@ import com.example.data.repository.DocumentRepository
 import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import com.example.domain.model.RecentFilter
+import com.example.domain.model.isWordFamily
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -45,7 +46,7 @@ class HomeViewModel(
             RecentFilter.ALL -> docs
             RecentFilter.PDF -> docs.filter { it.type == DocumentType.PDF }
             RecentFilter.EPUB -> docs.filter { it.type == DocumentType.EPUB }
-            RecentFilter.DOCX -> docs.filter { it.type == DocumentType.DOCX }
+            RecentFilter.DOCX -> docs.filter { it.type.isWordFamily }
             RecentFilter.MARKDOWN -> docs.filter { it.type == DocumentType.MARKDOWN }
             RecentFilter.HTML -> docs.filter { it.type == DocumentType.HTML }
             RecentFilter.TEXT -> docs.filter { it.type == DocumentType.TEXT }

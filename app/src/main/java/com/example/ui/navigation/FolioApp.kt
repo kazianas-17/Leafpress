@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -179,6 +180,14 @@ private enum class PendingPdfPickerAction {
     OPEN_CROP
 }
 
+private val WORD_MIME_TYPES = arrayOf(
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/rtf",
+    "text/rtf",
+    "application/vnd.oasis.opendocument.text"
+)
+
 @Composable
 fun FolioApp(
     container: FolioContainer,
@@ -229,7 +238,10 @@ fun FolioApp(
                     initialChapterIndex = doc.lastPageIndex
                 )
             )
-            DocumentType.DOCX -> navController.navigate(
+            DocumentType.DOC,
+            DocumentType.DOCX,
+            DocumentType.RTF,
+            DocumentType.ODT -> navController.navigate(
                 DocxViewerRoute(
                     uriString = doc.uriString,
                     displayName = doc.displayName,
@@ -297,7 +309,7 @@ fun FolioApp(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            homeViewModel.openExternalUri(uri, forcedType = DocumentType.DOCX) { doc ->
+            homeViewModel.openExternalUri(uri, forcedType = null) { doc ->
                 openDocument(doc)
             }
         }
@@ -363,7 +375,10 @@ fun FolioApp(
                     initialChapterIndex = launch.pageIndex
                 )
             )
-            DocumentType.DOCX -> navController.navigate(
+            DocumentType.DOC,
+            DocumentType.DOCX,
+            DocumentType.RTF,
+            DocumentType.ODT -> navController.navigate(
                 DocxViewerRoute(
                     uriString = launch.uriString,
                     displayName = launch.displayName,
@@ -451,9 +466,7 @@ fun FolioApp(
                             pickPdfLauncher.launch(arrayOf("application/pdf"))
                         },
                         onPickDocx = {
-                            pickDocxLauncher.launch(
-                                arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                            )
+                            pickDocxLauncher.launch(WORD_MIME_TYPES)
                         },
                         onPickMultiFormat = {
                             pickMultiFormatLauncher.launch(
@@ -464,7 +477,7 @@ fun FolioApp(
                                     "text/html",
                                     "text/plain",
                                     "application/pdf",
-                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                    *WORD_MIME_TYPES
                                 )
                             )
                         },
@@ -485,7 +498,8 @@ fun FolioApp(
                             pickBookOnlyLauncher.launch(
                                 arrayOf(
                                     "application/pdf",
-                                    "application/epub+zip"
+                                    "application/epub+zip",
+                                    *WORD_MIME_TYPES
                                 )
                             )
                         }
@@ -500,9 +514,7 @@ fun FolioApp(
                         onOpenCrop = launchQuickCrop,
                         onOpenCombine = { navController.navigate(CombineRoute) },
                         onOpenDocx = {
-                            pickDocxLauncher.launch(
-                                arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                            )
+                            pickDocxLauncher.launch(WORD_MIME_TYPES)
                         }
                     )
                 }
@@ -699,16 +711,19 @@ fun FolioApp(
 
                 composable<DocxViewerRoute> { backStackEntry ->
                     val route = backStackEntry.toRoute<DocxViewerRoute>()
+                    val appContext = LocalContext.current.applicationContext
                     val docType = runCatching { DocumentType.valueOf(route.docTypeName) }
                         .getOrDefault(DocumentType.DOCX)
                     val vm: DocxViewerViewModel = viewModel(
                         key = "docx_${route.uriString}_${docType.name}",
                         factory = DocxViewerViewModel.factory(
+                            appContext = appContext,
                             uriString = route.uriString,
                             displayName = route.displayName,
                             documentType = docType,
                             docxEngine = container.docxEngine,
                             universalConverter = container.universalHtmlConverter,
+                            renderEngine = container.renderEngine,
                             repository = container.documentRepository
                         )
                     )

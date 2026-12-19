@@ -273,7 +273,7 @@ fun HomeScreen(
                         }
                         item {
                             QuickToolChip(
-                                label = "Open DOCX",
+                                label = "Open Word",
                                 icon = Icons.Filled.Article,
                                 onClick = onPickDocx,
                                 tag = "home_chip_docx"

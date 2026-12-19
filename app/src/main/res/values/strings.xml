@@ -21,20 +21,20 @@
     <string name="action_crop_sub">Trim margins cleanly</string>
     <string name="action_combine">Combine to PDF</string>
     <string name="action_combine_sub">Images &amp; PDFs</string>
-    <string name="action_open_docx">Open DOCX</string>
-    <string name="action_open_docx_sub">Read &amp; export PDF</string>
+    <string name="action_open_docx">Open Word</string>
+    <string name="action_open_docx_sub">DOC, DOCX, RTF, ODT</string>
     <string name="section_quick_tools">Studio Tools</string>
     <string name="section_recent_files">Recent Documents</string>
     <string name="filter_all">All</string>
     <string name="filter_pdf">PDF</string>
-    <string name="filter_docx">DOCX</string>
+    <string name="filter_docx">Word</string>
     <string name="empty_recent_title">No documents yet</string>
-    <string name="empty_recent_body">Open a PDF or DOCX from your device using the menu button below.</string>
+    <string name="empty_recent_body">Open a PDF, EPUB, or Word file (DOC, DOCX, RTF, ODT) from your device using the menu button below.</string>
 
     <!-- FAB Menu -->
     <string name="fab_open_menu">Open file menu</string>
     <string name="fab_open_pdf">Open PDF</string>
-    <string name="fab_open_docx">Open DOCX</string>
+    <string name="fab_open_docx">Open Word (DOC, DOCX, RTF, ODT)</string>
     <string name="fab_combine_images">Combine Images &amp; PDFs</string>
 
     <!-- Document Actions & Dialogs -->
@@ -59,6 +59,7 @@
 
     <!-- Quick Preview -->
     <string name="quick_preview_open_in_leafpress">Open in Leafpress</string>
+    <string name="quick_preview_export_pdf">Export as PDF</string>
     <string name="quick_preview_share">Share</string>
 
     <!-- Unsaved changes dialog -->
@@ -106,8 +107,10 @@
     <string name="combine_add_pdfs">Add PDFs</string>
     <string name="combine_action">Create Combined PDF</string>
 
-    <!-- DOCX -->
+    <!-- Word / DOCX -->
     <string name="docx_export_success">Exported PDF successfully</string>
+    <string name="word_rendering_layout">Rendering document layout...</string>
+    <string name="action_retry">Retry</string>
 
     <!-- Appearance Settings -->
     <string name="settings_appearance_title">Appearance</string>

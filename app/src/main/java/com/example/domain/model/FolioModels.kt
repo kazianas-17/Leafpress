@@ -4,18 +4,27 @@ import java.util.UUID
 
 enum class DocumentType {
     PDF,
+    DOC,
     DOCX,
+    RTF,
+    ODT,
     EPUB,
     MARKDOWN,
     HTML,
     TEXT
 }
 
+val DocumentType.isWordFamily: Boolean
+    get() = this == DocumentType.DOC ||
+        this == DocumentType.DOCX ||
+        this == DocumentType.RTF ||
+        this == DocumentType.ODT
+
 enum class RecentFilter(val label: String) {
     ALL("All"),
     PDF("PDF"),
     EPUB("EPUB"),
-    DOCX("DOCX"),
+    DOCX("Word"),
     MARKDOWN("Markdown"),
     HTML("HTML"),
     TEXT("Text")

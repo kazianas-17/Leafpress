@@ -201,6 +201,9 @@ class DocumentRepository(
         return when {
             mime == "application/pdf" || nameLower.endsWith(".pdf") -> DocumentType.PDF
             mime.contains("wordprocessingml") || nameLower.endsWith(".docx") -> DocumentType.DOCX
+            mime == "application/msword" || nameLower.endsWith(".doc") -> DocumentType.DOC
+            mime == "application/rtf" || mime == "text/rtf" || nameLower.endsWith(".rtf") -> DocumentType.RTF
+            mime == "application/vnd.oasis.opendocument.text" || nameLower.endsWith(".odt") -> DocumentType.ODT
             mime == "application/epub+zip" || nameLower.endsWith(".epub") -> DocumentType.EPUB
             mime == "text/markdown" || mime == "text/x-markdown" || nameLower.endsWith(".md") || nameLower.endsWith(".markdown") -> DocumentType.MARKDOWN
             mime == "text/html" || nameLower.endsWith(".html") || nameLower.endsWith(".htm") -> DocumentType.HTML
@@ -537,7 +540,10 @@ class DocumentRepository(
             .ifBlank { "Imported_Document" }
         val expectedExt = when (type) {
             DocumentType.PDF -> ".pdf"
+            DocumentType.DOC -> ".doc"
             DocumentType.DOCX -> ".docx"
+            DocumentType.RTF -> ".rtf"
+            DocumentType.ODT -> ".odt"
             DocumentType.EPUB -> ".epub"
             DocumentType.MARKDOWN -> ".md"
             DocumentType.HTML -> ".html"
