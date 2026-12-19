@@ -2,6 +2,7 @@ use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use serde_json::json;
+use std::path::Path;
 use std::sync::Once;
 use wordcraft_engine::Session;
 
@@ -10,22 +11,26 @@ static INIT_FONTS: Once = Once::new();
 fn convert_document(input_path: &str, output_path: &str, font_dir: &str) -> Result<(), String> {
     if !font_dir.is_empty() {
         INIT_FONTS.call_once(|| {
-            // SAFETY: Invoked once before WordCraft reads font paths.
+            // SAFETY: Invoked once before WordCraft initializes font paths.
             unsafe {
                 std::env::set_var("CRAFT_FONTS_DIR", font_dir);
             }
         });
     }
 
-       let mut session = Session::new(wordcraft_doc::Document::default());
+    let doc = wordcraft_engine::io::open_path(Path::new(input_path))
+        .map_err(|e| format!("open_path failed: {e}"))?;
+
+    let mut session = Session::new(doc);
+    let params = json!({
+        "path": output_path,
+        "markup": false,
+        "strict": false,
+    });
 
     session
-        .run("file.open", json!({ "path": input_path }))
-        .map_err(|e| format!("file.open failed: {e:?}"))?;
-
-    session
-        .run("file.exportPdf", json!({ "path": output_path }))
-        .map_err(|e| format!("file.exportPdf failed: {e:?}"))?;
+        .run("file.save", &params)
+        .map_err(|e| format!("file.save failed: {e:?}"))?;
 
     Ok(())
 }
