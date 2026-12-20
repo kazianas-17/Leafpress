@@ -24,3 +24,5 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+# PdfBox-Android optional JPEG2000 support (not bundled)
+-dontwarn com.gemalto.jp2.**
