@@ -92,7 +92,7 @@ fn resolve_dict<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Dictionary
 
 fn obj_to_f32(obj: &Object) -> Option<f32> {
     match obj {
-        Object::Real(f) => Some(*f),
+        Object::Real(f) => Some(*f as f32),
         Object::Integer(i) => Some(*i as f32),
         _ => None,
     }
