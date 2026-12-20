@@ -12,9 +12,19 @@ permissions:
   contents: write
 
 jobs:
-  build-native:
+  build-abi:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+          - abi: x86_64
+            target: x86_64-linux-android
 
     steps:
       - name: Checkout Leafpress
@@ -28,21 +38,17 @@ jobs:
           path: wordcraft-src
           fetch-depth: 1
 
-      - name: Inject Leafpress JNI Bridge Into WordCraft Workspace
+      - name: Inject Leafpress Core Bridge Into WordCraft Workspace
         run: |
           rm -rf wordcraft-src/apps/leafpress-word-bridge
           cp -r engine/word-bridge wordcraft-src/apps/leafpress-word-bridge
-          ls -la wordcraft-src/apps/leafpress-word-bridge
 
-      - name: Install Rust Toolchain and Android Targets
+      - name: Install Rust Toolchain and Target (${{ matrix.target }})
         run: |
           rustup update stable
           rustup default stable
           rustc --version
-          rustup target add \
-            aarch64-linux-android \
-            armv7-linux-androideabi \
-            x86_64-linux-android
+          rustup target add ${{ matrix.target }}
 
       - name: Install cargo-ndk 4.1.2
         uses: taiki-e/install-action@v2
@@ -52,14 +58,12 @@ jobs:
       - name: Install Android NDK 29
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
-          echo "Using sdkmanager: $SDKMANAGER"
           set +o pipefail
           yes | "$SDKMANAGER" --licenses >/dev/null
           NDK_PKG=$("$SDKMANAGER" --list | grep -oE 'ndk;29\.[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)
           if [ -z "$NDK_PKG" ]; then
             NDK_PKG=$("$SDKMANAGER" --list | grep -oE 'ndk;[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
           fi
-          echo "Installing $NDK_PKG"
           yes | "$SDKMANAGER" "$NDK_PKG" >/dev/null
           set -o pipefail
           NDK_VER="${NDK_PKG#ndk;}"
@@ -67,40 +71,53 @@ jobs:
           test -d "$NDK_DIR"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
 
-      - name: Build libleafpress_word.so for All ABIs (Size-Optimized + 16KB Aligned)
+      - name: Build libleafpress_word.so (${{ matrix.abi }}, Fat LTO + 16KB Aligned)
         working-directory: wordcraft-src
         env:
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--gc-sections"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "z"
-          CARGO_PROFILE_RELEASE_LTO: "thin"
+          CARGO_PROFILE_RELEASE_LTO: "fat"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_DEBUG: "0"
           CARGO_PROFILE_RELEASE_STRIP: "symbols"
         run: |
-          mkdir -p ../prebuilt/jniLibs
+          mkdir -p ../jniLibs
           cargo ndk \
             --platform 24 \
-            -t armeabi-v7a \
-            -t arm64-v8a \
-            -t x86_64 \
-            -o ../prebuilt/jniLibs \
+            -t ${{ matrix.abi }} \
+            -o ../jniLibs \
             build -p leafpress-word-bridge --release
           LLVM_STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-          "$LLVM_STRIP" --strip-unneeded ../prebuilt/jniLibs/*/*.so
-          ls -lh ../prebuilt/jniLibs/*/*.so
+          "$LLVM_STRIP" --strip-unneeded ../jniLibs/${{ matrix.abi }}/libleafpress_word.so
+          ls -lh ../jniLibs/${{ matrix.abi }}/libleafpress_word.so
 
-      - name: Print WordCraft API Hints If Compile Fails
-        if: failure()
+      - name: Upload ${{ matrix.abi }} Library
+        uses: actions/upload-artifact@v4
+        with:
+          name: jni-${{ matrix.abi }}
+          path: jniLibs/${{ matrix.abi }}/libleafpress_word.so
+
+  package-release:
+    needs: build-abi
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download All ABI Libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: jni-*
+          path: prebuilt/jniLibs
+
+      - name: Normalize ABI Directory Names
         run: |
-          echo "=== crates/engine/src/lib.rs ==="
-          cat wordcraft-src/crates/engine/src/lib.rs || true
-          echo "=== crates/engine/src/io ==="
-          ls -la wordcraft-src/crates/engine/src/io* || true
-          grep -rn "pub fn " wordcraft-src/crates/engine/src/io* || true
-          echo "=== wordcraft-cli PDF export ==="
-          grep -rn -C 10 -i "pdf" wordcraft-src/apps/wordcraft-cli/src/ || true
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "prebuilt/jniLibs/$abi"
+            mv "prebuilt/jniLibs/jni-$abi/libleafpress_word.so" "prebuilt/jniLibs/$abi/libleafpress_word.so"
+            rmdir "prebuilt/jniLibs/jni-$abi"
+          done
+          ls -lh prebuilt/jniLibs/*/*.so
 
-      - name: Bundle Open Metric-Compatible & Bangla Fonts
+      - name: Bundle Core Open Metric-Compatible & Bangla Fonts
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -120,7 +137,6 @@ jobs:
             -iname "NotoSansBengali-Regular.ttf" -o \
             -iname "NotoSansBengali-Bold.ttf" \
           \) -exec cp {} prebuilt/word-fonts/ \;
-          ls -lh prebuilt/jniLibs/*/*.so
           ls -lh prebuilt/word-fonts/
 
       - name: Package Native Engine & Fonts
@@ -136,6 +152,6 @@ jobs:
           else
             gh release create word-engine-prebuilt leafpress-word-engine.tar.gz \
               --title "WordCraft Native Engine (Prebuilt)" \
-              --notes "Prebuilt libleafpress_word.so binaries and open document fonts compiled from storytold/wordcraft ${{ inputs.wordcraft_ref || 'v0.21.0' }}." \
+              --notes "Prebuilt libleafpress_word.so (WordCraft + lopdf PDF tools/links + calamine spreadsheets) and open document fonts." \
               --prerelease
           fi

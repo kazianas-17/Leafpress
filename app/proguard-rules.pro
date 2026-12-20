@@ -20,7 +20,7 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
--keep class com.leafpress.app.engine.WordNativeBridge { *; }
+-keep class com.leafpress.app.engine.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }

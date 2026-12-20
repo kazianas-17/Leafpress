@@ -1,6 +1,6 @@
 [package]
 name = "leafpress-word-bridge"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [lib]
@@ -8,7 +8,8 @@ name = "leafpress_word"
 crate-type = ["cdylib"]
 
 [dependencies]
+calamine = "0.40"
 jni = "0.21"
+lopdf = "0.48"
 serde_json = { workspace = true }
-wordcraft-doc = { path = "../../crates/doc" }
 wordcraft-engine = { path = "../../crates/engine" }
