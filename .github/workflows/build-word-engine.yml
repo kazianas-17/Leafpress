@@ -146,12 +146,15 @@ jobs:
       - name: Publish to word-engine-prebuilt Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view word-engine-prebuilt >/dev/null 2>&1; then
-            gh release upload word-engine-prebuilt leafpress-word-engine.tar.gz --clobber
+          if gh release view word-engine-prebuilt -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload word-engine-prebuilt leafpress-word-engine.tar.gz -R "${{ github.repository }}" --clobber
           else
             gh release create word-engine-prebuilt leafpress-word-engine.tar.gz \
+              -R "${{ github.repository }}" \
               --title "WordCraft Native Engine (Prebuilt)" \
               --notes "Prebuilt libleafpress_word.so (WordCraft + lopdf PDF tools/links + calamine spreadsheets) and open document fonts." \
               --prerelease
           fi
+
