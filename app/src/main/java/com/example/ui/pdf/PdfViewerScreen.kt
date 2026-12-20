@@ -57,8 +57,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +86,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
@@ -90,14 +94,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.pdf.PdfLinkCache
 import com.example.domain.model.AnnotationTool
 import com.example.domain.model.NormalizedPoint
 import com.example.domain.model.StrokeAnnotation
 import com.example.domain.model.TextNoteAnnotation
 import com.example.ui.components.DocumentTopBar
+import com.example.ui.components.ExternalLinkConfirmSheet
 import com.example.ui.components.SaveSplitButton
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.ZoomablePdfViewer
+import kotlinx.coroutines.launch
 import com.example.ui.theme.HighlightCoral
 import com.example.ui.theme.HighlightLavender
 import com.example.ui.theme.HighlightMint
@@ -132,6 +139,11 @@ fun PdfViewerScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPageIndex.coerceAtLeast(0))
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val linkCache = remember(context) { PdfLinkCache(context.applicationContext) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var pendingTextTap by remember { mutableStateOf<Triple<Int, Float, Float>?>(null) }
@@ -250,6 +262,22 @@ fun PdfViewerScreen(
                         listTestTag = "pdf_viewer_list",
                         pagePillTestTag = "pdf_page_indicator_pill",
                         onCurrentPageChanged = { viewModel.updateCurrentPage(it) },
+                        onLoadPageLinks = if (!uiState.isEditMode) {
+                            { pageIdx -> linkCache.getPageLinks(uiState.uriString, pageIdx) }
+                        } else null,
+                        onExternalLinkClick = { url -> pendingExternalUrl = url },
+                        onInternalPageJump = { targetPage, prevPage ->
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Jumped to page ${targetPage + 1}",
+                                    actionLabel = "Back",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    listState.animateScrollToItem(prevPage.coerceIn(0, uiState.pages.lastIndex))
+                                }
+                            }
+                        },
                         onSingleTap = {
                             if (!uiState.isEditMode) {
                                 isTopBarVisible = !isTopBarVisible
@@ -523,6 +551,11 @@ fun PdfViewerScreen(
             }
         )
     }
+
+    ExternalLinkConfirmSheet(
+        url = pendingExternalUrl,
+        onDismiss = { pendingExternalUrl = null }
+    )
 }
 
 @Composable

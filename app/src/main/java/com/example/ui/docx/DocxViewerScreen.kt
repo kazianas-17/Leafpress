@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -90,10 +91,14 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.docx.DocxThemeTokens
+import com.example.data.pdf.PdfLinkCache
 import com.example.domain.model.RecentDocument
 import com.example.ui.components.DocumentTopBar
+import com.example.ui.components.ExternalLinkConfirmSheet
+import com.example.ui.components.LinkLauncher
 import com.example.ui.components.ZoomablePdfViewer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -111,7 +116,10 @@ fun DocxViewerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val colorScheme = MaterialTheme.colorScheme
     val prefetchScope = rememberCoroutineScope()
+    val linkCache = remember(context) { PdfLinkCache(context.applicationContext) }
+    val pdfListState = rememberLazyListState()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
     // Auto-hiding reading chrome: starts visible, auto-hides after 2.5s, hides on scroll down,
     // shows on scroll up, and toggles on single tap.
@@ -222,11 +230,32 @@ fun DocxViewerScreen(
                             viewModel.prefetchAdjacentPages(prefetchScope, currentPage, targetWidthPx)
                         },
                         enableFastScroller = uiState.pdfPages.size > 1,
+                        listState = pdfListState,
                         topContentPadding = statusTop + 72.dp,
                         bottomContentPadding = 96.dp,
                         bottomPillPadding = 88.dp,
                         listTestTag = "word_pdf_list",
                         pagePillTestTag = "word_pdf_page_pill",
+                        onLoadPageLinks = uiState.cachedPdfUriString?.let { pdfUri ->
+                            { pageIdx -> linkCache.getPageLinks(pdfUri, pageIdx) }
+                        } ?: uiState.cachedPdfFile?.let { file ->
+                            { pageIdx -> linkCache.getPageLinks(file.absolutePath, pageIdx) }
+                        },
+                        onExternalLinkClick = { url -> pendingExternalUrl = url },
+                        onInternalPageJump = { targetPage, prevPage ->
+                            prefetchScope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Jumped to page ${targetPage + 1}",
+                                    actionLabel = "Back",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    pdfListState.animateScrollToItem(
+                                        prevPage.coerceIn(0, (uiState.pdfPages.size - 1).coerceAtLeast(0))
+                                    )
+                                }
+                            }
+                        },
                         onSingleTap = {
                             isTopBarVisible = !isTopBarVisible
                             if (isTopBarVisible) autoHideTrigger++
@@ -339,7 +368,14 @@ fun DocxViewerScreen(
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
-                                    ): Boolean = true // Block external navigation strictly offline
+                                    ): Boolean {
+                                        val urlStr = request?.url?.toString().orEmpty()
+                                        if (urlStr.startsWith("#")) return false
+                                        if (LinkLauncher.isSafeExternalUrl(urlStr)) {
+                                            pendingExternalUrl = urlStr
+                                        }
+                                        return true
+                                    }
                                 }
                                 webViewRef = this
                             }
@@ -493,6 +529,11 @@ fun DocxViewerScreen(
             }
         }
     }
+
+    ExternalLinkConfirmSheet(
+        url = pendingExternalUrl,
+        onDismiss = { pendingExternalUrl = null }
+    )
 }
 
 @Composable

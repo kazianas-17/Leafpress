@@ -20,9 +20,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +57,10 @@ fun ToolsHubScreen(
     onOpenOrganize: () -> Unit,
     onOpenCrop: () -> Unit,
     onOpenCombine: () -> Unit,
+    onOpenCompress: () -> Unit = {},
     onOpenDocx: () -> Unit,
+    onOpenSpreadsheet: () -> Unit = {},
+    onOpenPresentation: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -174,6 +180,47 @@ fun ToolsHubScreen(
                         modifier = Modifier
                             .weight(0.95f)
                             .testTag("tools_bento_docx")
+                    )
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ToolsBentoCard(
+                        title = "Compress",
+                        subtitle = "Shrink PDF size",
+                        icon = Icons.Filled.Compress,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        onClick = onOpenCompress,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_compress")
+                    )
+                    ToolsBentoCard(
+                        title = "Sheets",
+                        subtitle = "XLSX, XLS, ODS",
+                        icon = Icons.Filled.GridOn,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onClick = onOpenSpreadsheet,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_sheets")
+                    )
+                    ToolsBentoCard(
+                        title = "Slides",
+                        subtitle = "PPTX decks",
+                        icon = Icons.Filled.Slideshow,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        onClick = onOpenPresentation,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_slides")
                     )
                 }
             }

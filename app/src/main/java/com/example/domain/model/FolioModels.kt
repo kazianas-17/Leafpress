@@ -8,6 +8,12 @@ enum class DocumentType {
     DOCX,
     RTF,
     ODT,
+    XLSX,
+    XLS,
+    XLSB,
+    ODS,
+    PPTX,
+    PPT,
     EPUB,
     MARKDOWN,
     HTML,
@@ -20,11 +26,23 @@ val DocumentType.isWordFamily: Boolean
         this == DocumentType.RTF ||
         this == DocumentType.ODT
 
+val DocumentType.isSpreadsheetFamily: Boolean
+    get() = this == DocumentType.XLSX ||
+        this == DocumentType.XLS ||
+        this == DocumentType.XLSB ||
+        this == DocumentType.ODS
+
+val DocumentType.isPresentationFamily: Boolean
+    get() = this == DocumentType.PPTX ||
+        this == DocumentType.PPT
+
 enum class RecentFilter(val label: String) {
     ALL("All"),
     PDF("PDF"),
     EPUB("EPUB"),
     DOCX("Word"),
+    SPREADSHEET("Sheets"),
+    PRESENTATION("Slides"),
     MARKDOWN("Markdown"),
     HTML("HTML"),
     TEXT("Text")

@@ -204,6 +204,12 @@ class DocumentRepository(
             mime == "application/msword" || nameLower.endsWith(".doc") -> DocumentType.DOC
             mime == "application/rtf" || mime == "text/rtf" || nameLower.endsWith(".rtf") -> DocumentType.RTF
             mime == "application/vnd.oasis.opendocument.text" || nameLower.endsWith(".odt") -> DocumentType.ODT
+            mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || nameLower.endsWith(".xlsx") -> DocumentType.XLSX
+            mime == "application/vnd.ms-excel.sheet.binary.macroenabled.12" || nameLower.endsWith(".xlsb") -> DocumentType.XLSB
+            mime == "application/vnd.ms-excel" || nameLower.endsWith(".xls") -> DocumentType.XLS
+            mime == "application/vnd.oasis.opendocument.spreadsheet" || nameLower.endsWith(".ods") -> DocumentType.ODS
+            mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation" || nameLower.endsWith(".pptx") -> DocumentType.PPTX
+            mime == "application/vnd.ms-powerpoint" || nameLower.endsWith(".ppt") -> DocumentType.PPT
             mime == "application/epub+zip" || nameLower.endsWith(".epub") -> DocumentType.EPUB
             mime == "text/markdown" || mime == "text/x-markdown" || nameLower.endsWith(".md") || nameLower.endsWith(".markdown") -> DocumentType.MARKDOWN
             mime == "text/html" || nameLower.endsWith(".html") || nameLower.endsWith(".htm") -> DocumentType.HTML
@@ -544,6 +550,12 @@ class DocumentRepository(
             DocumentType.DOCX -> ".docx"
             DocumentType.RTF -> ".rtf"
             DocumentType.ODT -> ".odt"
+            DocumentType.XLSX -> ".xlsx"
+            DocumentType.XLS -> ".xls"
+            DocumentType.XLSB -> ".xlsb"
+            DocumentType.ODS -> ".ods"
+            DocumentType.PPTX -> ".pptx"
+            DocumentType.PPT -> ".ppt"
             DocumentType.EPUB -> ".epub"
             DocumentType.MARKDOWN -> ".md"
             DocumentType.HTML -> ".html"

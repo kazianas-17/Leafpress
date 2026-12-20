@@ -48,9 +48,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -79,11 +83,18 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FolioContainer
 import com.example.data.docx.DocxThemeTokens
+import com.example.data.pdf.PdfLinkCache
 import com.example.data.pdf.PdfPageMetadata
 import com.example.data.pdf.SavedPdfResult
 import com.example.domain.model.DocumentType
+import com.example.domain.model.isPresentationFamily
+import com.example.domain.model.isSpreadsheetFamily
 import com.example.domain.model.isWordFamily
+import com.example.ui.components.ExternalLinkConfirmSheet
+import com.example.ui.components.LinkLauncher
 import com.example.ui.components.ZoomablePdfViewer
+import com.example.ui.presentation.PresentationReaderScreen
+import com.example.ui.spreadsheet.SpreadsheetReaderScreen
 import com.example.ui.theme.FolioTheme
 import com.leafpress.app.engine.WordDocumentConverter
 import com.leafpress.app.engine.WordNativeBridge
@@ -221,6 +232,165 @@ private fun QuickPreviewScreen(
     var isExportingPdf by remember { mutableStateOf(false) }
     var cachedWordPdf by remember { mutableStateOf<File?>(null) }
 
+    val overflowMenuAction: @Composable RowScope.() -> Unit = {
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.testTag("quick_preview_more_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.cd_more_options)
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.quick_preview_open_in_leafpress)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null
+                        )
+                    },
+                    enabled = !isImportingToFolio,
+                    modifier = Modifier.testTag("quick_preview_open_in_leafpress"),
+                    onClick = {
+                        menuExpanded = false
+                        isImportingToFolio = true
+                        scope.launch {
+                            try {
+                                val imported = container.documentRepository
+                                    .importExternalUriToInternalStorage(
+                                        uri = uri,
+                                        mimeTypeHint = mimeType
+                                    )
+                                onOpenedInFolio(imported)
+                            } catch (e: Exception) {
+                                isImportingToFolio = false
+                                snackbarHostState.showSnackbar(
+                                    "Could not import into Leafpress: ${e.message ?: "Error"}"
+                                )
+                            }
+                        }
+                    }
+                )
+                val readyPdf = cachedWordPdf
+                if (readyPdf != null && readyPdf.exists()) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.quick_preview_export_pdf)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.PictureAsPdf,
+                                contentDescription = null
+                            )
+                        },
+                        enabled = !isExportingPdf,
+                        modifier = Modifier.testTag("quick_preview_export_pdf"),
+                        onClick = {
+                            menuExpanded = false
+                            isExportingPdf = true
+                            scope.launch {
+                                try {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        val stem = displayName
+                                            .substringBeforeLast('.')
+                                            .replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
+                                            .trim()
+                                            .ifBlank { "Document" }
+                                        val exportsDir = File(context.filesDir, "folio_exports").apply { mkdirs() }
+                                        val outFile = if (File(exportsDir, "$stem.pdf").exists()) {
+                                            File(exportsDir, "${stem}_${System.currentTimeMillis() % 10000}.pdf")
+                                        } else {
+                                            File(exportsDir, "$stem.pdf")
+                                        }
+                                        FileInputStream(readyPdf).use { input ->
+                                            FileOutputStream(outFile).use { out ->
+                                                input.copyTo(out)
+                                                out.flush()
+                                            }
+                                        }
+                                        val outUri = Uri.fromFile(outFile).toString()
+                                        val pageCount = container.renderEngine.getPageCount(outUri).coerceAtLeast(1)
+                                        SavedPdfResult(
+                                            uriString = outUri,
+                                            localFilePath = outFile.absolutePath,
+                                            displayName = outFile.name,
+                                            pageCount = pageCount,
+                                            sizeBytes = outFile.length()
+                                        )
+                                    }
+                                    container.documentRepository.recordSavedPdf(saved)
+                                    isExportingPdf = false
+                                    snackbarHostState.showSnackbar("Exported ${saved.displayName}")
+                                } catch (e: Exception) {
+                                    isExportingPdf = false
+                                    snackbarHostState.showSnackbar(
+                                        "PDF export failed: ${e.message ?: "Error"}"
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.quick_preview_share)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = null
+                        )
+                    },
+                    modifier = Modifier.testTag("quick_preview_share"),
+                    onClick = {
+                        menuExpanded = false
+                        onShare(cachedWordPdf)
+                    }
+                )
+            }
+        }
+    }
+
+    if (documentType.isSpreadsheetFamily || documentType.isPresentationFamily) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (documentType.isSpreadsheetFamily) {
+                SpreadsheetReaderScreen(
+                    uriString = uri.toString(),
+                    displayName = displayName,
+                    documentType = documentType,
+                    onBack = onClose,
+                    extraTopBarActions = overflowMenuAction
+                )
+            } else {
+                PresentationReaderScreen(
+                    uriString = uri.toString(),
+                    displayName = displayName,
+                    documentType = documentType,
+                    onBack = onClose,
+                    extraTopBarActions = overflowMenuAction
+                )
+            }
+            if (isImportingToFolio) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp)
+            ) {
+                SnackbarHost(snackbarHostState)
+            }
+        }
+        return
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
@@ -288,126 +458,7 @@ private fun QuickPreviewScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     },
-                    actions = {
-                        Box {
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier.testTag("quick_preview_more_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = stringResource(R.string.cd_more_options)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.quick_preview_open_in_leafpress)) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    enabled = !isImportingToFolio,
-                                    modifier = Modifier.testTag("quick_preview_open_in_leafpress"),
-                                    onClick = {
-                                        menuExpanded = false
-                                        isImportingToFolio = true
-                                        scope.launch {
-                                            try {
-                                                val imported = container.documentRepository
-                                                    .importExternalUriToInternalStorage(
-                                                        uri = uri,
-                                                        mimeTypeHint = mimeType
-                                                    )
-                                                onOpenedInFolio(imported)
-                                            } catch (e: Exception) {
-                                                isImportingToFolio = false
-                                                snackbarHostState.showSnackbar(
-                                                    "Could not import into Leafpress: ${e.message ?: "Error"}"
-                                                )
-                                            }
-                                        }
-                                    }
-                                )
-                                val readyPdf = cachedWordPdf
-                                if (readyPdf != null && readyPdf.exists()) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.quick_preview_export_pdf)) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.PictureAsPdf,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        enabled = !isExportingPdf,
-                                        modifier = Modifier.testTag("quick_preview_export_pdf"),
-                                        onClick = {
-                                            menuExpanded = false
-                                            isExportingPdf = true
-                                            scope.launch {
-                                                try {
-                                                    val saved = withContext(Dispatchers.IO) {
-                                                        val stem = displayName
-                                                            .substringBeforeLast('.')
-                                                            .replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
-                                                            .trim()
-                                                            .ifBlank { "Document" }
-                                                        val exportsDir = File(context.filesDir, "folio_exports").apply { mkdirs() }
-                                                        val outFile = if (File(exportsDir, "$stem.pdf").exists()) {
-                                                            File(exportsDir, "${stem}_${System.currentTimeMillis() % 10000}.pdf")
-                                                        } else {
-                                                            File(exportsDir, "$stem.pdf")
-                                                        }
-                                                        FileInputStream(readyPdf).use { input ->
-                                                            FileOutputStream(outFile).use { out ->
-                                                                input.copyTo(out)
-                                                                out.flush()
-                                                            }
-                                                        }
-                                                        val outUri = Uri.fromFile(outFile).toString()
-                                                        val pageCount = container.renderEngine.getPageCount(outUri).coerceAtLeast(1)
-                                                        SavedPdfResult(
-                                                            uriString = outUri,
-                                                            localFilePath = outFile.absolutePath,
-                                                            displayName = outFile.name,
-                                                            pageCount = pageCount,
-                                                            sizeBytes = outFile.length()
-                                                        )
-                                                    }
-                                                    container.documentRepository.recordSavedPdf(saved)
-                                                    isExportingPdf = false
-                                                    snackbarHostState.showSnackbar("Exported ${saved.displayName}")
-                                                } catch (e: Exception) {
-                                                    isExportingPdf = false
-                                                    snackbarHostState.showSnackbar(
-                                                        "PDF export failed: ${e.message ?: "Error"}"
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.quick_preview_share)) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.Share,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("quick_preview_share"),
-                                    onClick = {
-                                        menuExpanded = false
-                                        onShare(cachedWordPdf)
-                                    }
-                                )
-                            }
-                        }
-                    },
+                    actions = overflowMenuAction,
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f)
                     )
@@ -640,53 +691,88 @@ private fun QuickPreviewPdfBody(
             }
         }
         else -> {
+            val context = LocalContext.current
             val prefetchScope = rememberCoroutineScope()
-            ZoomablePdfViewer(
-                docKey = uriString,
-                documentVersion = 1,
-                pages = pages,
-                renderPage = { pageIndex, targetWidthPx ->
-                    container.renderEngine.renderPage(
-                        uriString = uriString,
-                        docKey = uriString,
-                        docVersion = 1,
-                        pageIndex = pageIndex,
-                        targetWidthPx = targetWidthPx
-                    )
-                },
-                renderViewportTile = { pageIndex, tilePageRect, tileScale, bitmapW, bitmapH ->
-                    container.renderEngine.renderViewportTile(
-                        uriString = uriString,
-                        pageIndex = pageIndex,
-                        tilePageRect = tilePageRect,
-                        tileScale = tileScale,
-                        bitmapWidthPx = bitmapW,
-                        bitmapHeightPx = bitmapH
-                    )
-                },
-                onReleaseTileBitmap = { bmp -> container.renderEngine.releaseTileBitmap(bmp) },
-                onPrefetchAdjacent = { currentPage, targetWidthPx ->
-                    container.renderEngine.prefetchAdjacentPages(
-                        scope = prefetchScope,
-                        uriString = uriString,
-                        docKey = uriString,
-                        docVersion = 1,
-                        currentPage = currentPage,
-                        pageCount = pages.size,
-                        targetWidthPx = targetWidthPx
-                    )
-                },
-                enableFastScroller = pages.size > 1,
-                topContentPadding = statusTop + 72.dp,
-                bottomContentPadding = 64.dp,
-                bottomPillPadding = 16.dp,
-                listTestTag = "quick_preview_pdf_list",
-                pagePillTestTag = "quick_preview_page_pill",
-                onSingleTap = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            )
+            val linkCache = remember(context) { PdfLinkCache(context.applicationContext) }
+            val pdfListState = rememberLazyListState()
+            val snackbarHostState = remember { SnackbarHostState() }
+            var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                ZoomablePdfViewer(
+                    docKey = uriString,
+                    documentVersion = 1,
+                    pages = pages,
+                    renderPage = { pageIndex, targetWidthPx ->
+                        container.renderEngine.renderPage(
+                            uriString = uriString,
+                            docKey = uriString,
+                            docVersion = 1,
+                            pageIndex = pageIndex,
+                            targetWidthPx = targetWidthPx
+                        )
+                    },
+                    renderViewportTile = { pageIndex, tilePageRect, tileScale, bitmapW, bitmapH ->
+                        container.renderEngine.renderViewportTile(
+                            uriString = uriString,
+                            pageIndex = pageIndex,
+                            tilePageRect = tilePageRect,
+                            tileScale = tileScale,
+                            bitmapWidthPx = bitmapW,
+                            bitmapHeightPx = bitmapH
+                        )
+                    },
+                    onReleaseTileBitmap = { bmp -> container.renderEngine.releaseTileBitmap(bmp) },
+                    onPrefetchAdjacent = { currentPage, targetWidthPx ->
+                        container.renderEngine.prefetchAdjacentPages(
+                            scope = prefetchScope,
+                            uriString = uriString,
+                            docKey = uriString,
+                            docVersion = 1,
+                            currentPage = currentPage,
+                            pageCount = pages.size,
+                            targetWidthPx = targetWidthPx
+                        )
+                    },
+                    enableFastScroller = pages.size > 1,
+                    listState = pdfListState,
+                    topContentPadding = statusTop + 72.dp,
+                    bottomContentPadding = 64.dp,
+                    bottomPillPadding = 16.dp,
+                    listTestTag = "quick_preview_pdf_list",
+                    pagePillTestTag = "quick_preview_page_pill",
+                    onLoadPageLinks = { pageIdx -> linkCache.getPageLinks(uriString, pageIdx) },
+                    onExternalLinkClick = { url -> pendingExternalUrl = url },
+                    onInternalPageJump = { targetPage, prevPage ->
+                        prefetchScope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = "Jumped to page ${targetPage + 1}",
+                                actionLabel = "Back",
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                pdfListState.animateScrollToItem(
+                                    prevPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                                )
+                            }
+                        }
+                    },
+                    onSingleTap = null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 64.dp)
+                )
+                ExternalLinkConfirmSheet(
+                    url = pendingExternalUrl,
+                    onDismiss = { pendingExternalUrl = null }
+                )
+            }
         }
     }
 }
@@ -753,40 +839,54 @@ private fun QuickPreviewRichDocBody(
         }
         else -> {
             val html = styledHtml.orEmpty()
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .padding(top = 64.dp + extraTopPadding)
-                    .testTag("quick_preview_webview"),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = false
-                        settings.blockNetworkLoads = true
-                        settings.blockNetworkImage = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        settings.useWideViewPort = false
-                        settings.loadWithOverviewMode = true
-                        setBackgroundColor(colorScheme.surface.toArgb())
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean = true
+            var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+            Box(modifier = Modifier.fillMaxSize()) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(top = 64.dp + extraTopPadding)
+                        .testTag("quick_preview_webview"),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = false
+                            settings.blockNetworkLoads = true
+                            settings.blockNetworkImage = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.useWideViewPort = false
+                            settings.loadWithOverviewMode = true
+                            setBackgroundColor(colorScheme.surface.toArgb())
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val urlStr = request?.url?.toString().orEmpty()
+                                    if (urlStr.startsWith("#")) return false
+                                    if (LinkLauncher.isSafeExternalUrl(urlStr)) {
+                                        pendingExternalUrl = urlStr
+                                    }
+                                    return true
+                                }
+                            }
+                        }
+                    },
+                    update = { webView ->
+                        webView.setBackgroundColor(colorScheme.surface.toArgb())
+                        if (webView.tag != html) {
+                            webView.tag = html
+                            webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                         }
                     }
-                },
-                update = { webView ->
-                    webView.setBackgroundColor(colorScheme.surface.toArgb())
-                    if (webView.tag != html) {
-                        webView.tag = html
-                        webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-                    }
-                }
-            )
+                )
+                ExternalLinkConfirmSheet(
+                    url = pendingExternalUrl,
+                    onDismiss = { pendingExternalUrl = null }
+                )
+            }
         }
     }
 }

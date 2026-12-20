@@ -59,8 +59,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -98,12 +100,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.pdf.PdfLinkCache
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.ReaderPreferencesRepository
 import com.example.domain.model.AnnotationTool
 import com.example.domain.model.NormalizedPoint
 import com.example.domain.model.ReaderPaperTheme
 import com.example.domain.model.TextNoteAnnotation
+import com.example.ui.components.ExternalLinkConfirmSheet
 import com.example.ui.components.SaveSplitButton
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.ZoomablePdfViewer
@@ -179,11 +183,13 @@ fun PdfBookReaderScreen(
     var showComfortSheet by remember { mutableStateOf(false) }
     var showAnnotationsSheet by remember { mutableStateOf(false) }
     var pendingTextTap by remember { mutableStateOf<Triple<Int, Float, Float>?>(null) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
     // Top bar toggles reliably on single tap at any zoom level and never hides merely because zoomScale > 1f
     var isTopBarVisible by remember { mutableStateOf(true) }
 
     val context = LocalContext.current
+    val linkCache = remember(context) { PdfLinkCache(context.applicationContext) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isImmersiveFullScreen = !uiState.isEditMode &&
         !showComfortSheet &&
@@ -325,6 +331,24 @@ fun PdfBookReaderScreen(
                         listTestTag = "pdf_book_reader_list",
                         pagePillTestTag = "pdf_book_page_pill",
                         onCurrentPageChanged = { viewModel.updateCurrentPage(it) },
+                        onLoadPageLinks = if (!uiState.isEditMode) {
+                            { pageIdx -> linkCache.getPageLinks(uiState.uriString, pageIdx) }
+                        } else null,
+                        onExternalLinkClick = { url -> pendingExternalUrl = url },
+                        onInternalPageJump = { targetPage, prevPage ->
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Jumped to page ${targetPage + 1}",
+                                    actionLabel = "Back",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    listState.animateScrollToItem(
+                                        prevPage.coerceIn(0, (uiState.pages.size - 1).coerceAtLeast(0))
+                                    )
+                                }
+                            }
+                        },
                         onSingleTap = {
                             if (!uiState.isEditMode) {
                                 isTopBarVisible = !isTopBarVisible
@@ -782,6 +806,11 @@ fun PdfBookReaderScreen(
             }
         )
     }
+
+    ExternalLinkConfirmSheet(
+        url = pendingExternalUrl,
+        onDismiss = { pendingExternalUrl = null }
+    )
 }
 
 private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

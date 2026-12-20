@@ -96,6 +96,8 @@ import com.example.domain.model.BookBookmark
 import com.example.domain.model.BookNoteHighlight
 import com.example.domain.model.ReaderComfortSettings
 import com.example.domain.model.ReaderPaperTheme
+import com.example.ui.components.ExternalLinkConfirmSheet
+import com.example.ui.components.LinkLauncher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -230,6 +232,44 @@ class EpubBookReaderViewModel(
         }
     }
 
+    fun openChapterByHref(rawHref: String, currentChapterHref: String?) {
+        val book = _uiState.value.book ?: return
+        val fragment = rawHref.substringAfter('#', missingDelimiterValue = "")
+        val pathPart = rawHref.substringBefore('#').trim()
+        if (pathPart.isEmpty() && fragment.isNotEmpty()) {
+            // Same-chapter fragment anchor — WebView handles scrolling
+            return
+        }
+        val baseDir = currentChapterHref?.substringBeforeLast('/', missingDelimiterValue = "") ?: ""
+        val resolved = normalizeEpubPath(
+            if (pathPart.startsWith("/")) pathPart.trimStart('/')
+            else if (baseDir.isNotEmpty()) "$baseDir/$pathPart"
+            else pathPart
+        )
+        val matched = book.chapters.firstOrNull { ch ->
+            val chNorm = normalizeEpubPath(ch.href)
+            chNorm.equals(resolved, ignoreCase = true) ||
+                chNorm.endsWith("/$resolved", ignoreCase = true) ||
+                chNorm.substringAfterLast('/').equals(pathPart.substringAfterLast('/'), ignoreCase = true)
+        }
+        if (matched != null) {
+            openChapter(matched.index)
+        }
+    }
+
+    private fun normalizeEpubPath(path: String): String {
+        val parts = path.replace('\\', '/').split('/')
+        val stack = ArrayDeque<String>()
+        for (p in parts) {
+            when (p) {
+                "", "." -> continue
+                ".." -> if (stack.isNotEmpty()) stack.removeLast()
+                else -> stack.addLast(p)
+            }
+        }
+        return stack.joinToString("/")
+    }
+
     fun saveScrollProgress(scrollFraction: Float) {
         val state = _uiState.value
         val chapter = state.book?.chapters?.getOrNull(state.currentChapterIndex)
@@ -336,6 +376,7 @@ fun EpubBookReaderScreen(
     var autoHideTrigger by remember { mutableIntStateOf(0) }
     var showComfortSheet by remember { mutableStateOf(false) }
     var showAnnotationsSheet by remember { mutableStateOf(false) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var latestScrollFraction by remember { mutableFloatStateOf(0f) }
     val currentInitialScrollFraction by rememberUpdatedState(uiState.initialScrollFraction)
 
@@ -583,7 +624,33 @@ fun EpubBookReaderScreen(
                                         override fun shouldOverrideUrlLoading(
                                             view: WebView?,
                                             request: WebResourceRequest?
-                                        ): Boolean = true
+                                        ): Boolean {
+                                            val urlStr = request?.url?.toString().orEmpty()
+                                            if (urlStr.isEmpty()) return true
+                                            if (LinkLauncher.isSafeExternalUrl(urlStr)) {
+                                                pendingExternalUrl = urlStr
+                                                return true
+                                            }
+                                            if (urlStr.startsWith("file://", ignoreCase = true)) {
+                                                val bookDir = uiState.book?.cacheDirPath.orEmpty()
+                                                val stripped = urlStr.removePrefix("file://")
+                                                    .removePrefix(bookDir)
+                                                    .trimStart('/')
+                                                val currentHref = currentSection?.href
+                                                if (stripped.substringBefore('#').isNotEmpty() &&
+                                                    !stripped.substringBefore('#').equals(currentHref, ignoreCase = true)
+                                                ) {
+                                                    viewModel.openChapterByHref(stripped, currentHref)
+                                                    return true
+                                                }
+                                                return false // Allow in-page #anchor scroll
+                                            }
+                                            if (urlStr.startsWith("#")) {
+                                                return false
+                                            }
+                                            viewModel.openChapterByHref(urlStr, currentSection?.href)
+                                            return true
+                                        }
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
@@ -857,4 +924,9 @@ fun EpubBookReaderScreen(
             }
         )
     }
+
+    ExternalLinkConfirmSheet(
+        url = pendingExternalUrl,
+        onDismiss = { pendingExternalUrl = null }
+    )
 }

@@ -839,9 +839,9 @@ class EpubParser(private val context: Context) {
                   border-top: 1px solid $borderHex;
                   margin: 1.6em 0;
                 }
-                a {
+                a, a:link {
                   color: $accentHex !important;
-                  text-decoration: none;
+                  text-decoration: underline !important;
                 }
                 pre, code {
                   background-color: $subtleBgHex;

@@ -54,13 +54,15 @@ import com.example.data.docx.UniversalDocumentHtmlConverter
 import com.example.data.repository.ReaderPreferencesRepository
 import com.example.domain.model.DocumentType
 import com.example.ui.components.DocumentTopBar
+import com.example.ui.components.ExternalLinkConfirmSheet
+import com.example.ui.components.LinkLauncher
 import kotlinx.coroutines.delay
 
 /**
- * Sandboxed offline reader for Markdown (.md) and HTML (.html / .htm) files.
- * - JavaScript disabled, network loads blocked, file access disabled.
- * - Markdown renders via Folio's pure-Kotlin MarkdownToHtmlConverter with active Material 3 colors.
- * - HTML includes a live top-bar toggle to apply or bypass Folio's adaptive reading theme CSS.
+ * Offline reader for Markdown (.md) and HTML (.html / .htm) files.
+ * - Markdown uses [MarkdownNativeLinkViewer] (native Compose AnnotatedString + LinkAnnotation)
+ *   for crisp clickable `[label](url)` links, bare URLs, and internal `#heading` anchor scrolling.
+ * - HTML uses a strictly sandboxed offline WebView intercepting external links via [LinkLauncher].
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -77,12 +79,14 @@ fun RichTextReaderScreen(
     val colorScheme = MaterialTheme.colorScheme
     val comfort by readerPreferencesRepository.settings.collectAsStateWithLifecycle()
 
+    var rawMarkdown by remember { mutableStateOf("") }
     var styledHtml by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isTopBarVisible by remember { mutableStateOf(true) }
     var autoHideTrigger by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = true) { onBack() }
 
@@ -97,9 +101,12 @@ fun RichTextReaderScreen(
     }
 
     LaunchedEffect(uriString, documentType, tokens, comfort.htmlApplyFolioTheme) {
-        isLoading = styledHtml.isEmpty()
+        isLoading = if (documentType == DocumentType.MARKDOWN) rawMarkdown.isEmpty() else styledHtml.isEmpty()
         errorMessage = null
         try {
+            if (documentType == DocumentType.MARKDOWN) {
+                rawMarkdown = universalConverter.readRawText(uriString)
+            }
             val content = universalConverter.convertToHtml(
                 uriString = uriString,
                 displayName = displayName,
@@ -143,6 +150,16 @@ fun RichTextReaderScreen(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(24.dp)
+                    )
+                }
+                documentType == DocumentType.MARKDOWN -> {
+                    MarkdownNativeLinkViewer(
+                        rawMarkdown = rawMarkdown,
+                        onExternalUrlClick = { url -> pendingExternalUrl = url },
+                        onToggleChrome = {
+                            isTopBarVisible = !isTopBarVisible
+                            if (isTopBarVisible) autoHideTrigger++
+                        }
                     )
                 }
                 else -> {
@@ -193,7 +210,14 @@ fun RichTextReaderScreen(
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
-                                    ): Boolean = true
+                                    ): Boolean {
+                                        val urlStr = request?.url?.toString().orEmpty()
+                                        if (LinkLauncher.isSafeExternalUrl(urlStr)) {
+                                            pendingExternalUrl = urlStr
+                                            return true
+                                        }
+                                        return true
+                                    }
                                 }
                                 webViewRef = this
                             }
@@ -253,28 +277,33 @@ fun RichTextReaderScreen(
                                     .padding(end = 4.dp)
                                     .testTag("html_adaptive_theme_toggle")
                             )
-                        }
-                        IconButton(
-                            onClick = {
-                                val wv = webViewRef ?: return@IconButton
-                                val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
-                                val jobName = displayName.substringBeforeLast('.') + "_Leafpress"
-                                val adapter = wv.createPrintDocumentAdapter(jobName)
-                                printManager?.print(jobName, adapter, PrintAttributes.Builder().build())
-                            },
-                            enabled = !isLoading && webViewRef != null,
-                            modifier = Modifier.testTag("rich_text_print_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Print,
-                                contentDescription = "Print or Save PDF"
-                            )
+                            IconButton(
+                                onClick = {
+                                    val wv = webViewRef ?: return@IconButton
+                                    val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                                    val jobName = displayName.substringBeforeLast('.') + "_Leafpress"
+                                    val adapter = wv.createPrintDocumentAdapter(jobName)
+                                    printManager?.print(jobName, adapter, PrintAttributes.Builder().build())
+                                },
+                                enabled = !isLoading && webViewRef != null,
+                                modifier = Modifier.testTag("rich_text_print_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Print,
+                                    contentDescription = "Print or Save PDF"
+                                )
+                            }
                         }
                     }
                 )
             }
         }
     }
+
+    ExternalLinkConfirmSheet(
+        url = pendingExternalUrl,
+        onDismiss = { pendingExternalUrl = null }
+    )
 }
 
 private fun Color.toCssHex(): String {

@@ -38,6 +38,13 @@ data class ToolsUiState(
     val combineOutputName: String = "Combined_Leafpress.pdf",
     val combineResult: RecentDocument? = null,
 
+    // Compress state
+    val compressSource: RecentDocument? = null,
+    val compressResult: RecentDocument? = null,
+    val compressOriginalBytes: Long = 0L,
+    val compressOutputBytes: Long = 0L,
+    val compressSavedPercent: Int = 0,
+
     val isProcessing: Boolean = false,
     val statusMessage: String? = null
 )
@@ -269,6 +276,56 @@ class ToolsViewModel(
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isProcessing = false, statusMessage = "Combine failed: ${e.message}") }
+            }
+        }
+    }
+
+    // --- COMPRESS ---
+    fun selectCompressDocument(doc: RecentDocument) {
+        _uiState.update {
+            it.copy(
+                compressSource = doc,
+                compressResult = null,
+                compressOriginalBytes = doc.sizeBytes,
+                compressOutputBytes = 0L,
+                compressSavedPercent = 0
+            )
+        }
+    }
+
+    fun selectCompressUri(uri: Uri) {
+        viewModelScope.launch {
+            val doc = repository.registerExternalUri(uri)
+            selectCompressDocument(doc)
+        }
+    }
+
+    fun executeCompress() {
+        val state = _uiState.value
+        val source = state.compressSource ?: return
+        if (state.isProcessing) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessing = true, statusMessage = null) }
+            try {
+                val res = manipulationEngine.compressPdf(
+                    sourceUriString = source.uriString,
+                    baseDisplayName = source.displayName
+                )
+                val doc = repository.recordSavedPdf(res.saved)
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        compressResult = doc,
+                        compressOriginalBytes = res.originalSizeBytes,
+                        compressOutputBytes = res.compressedSizeBytes,
+                        compressSavedPercent = res.savedPercent,
+                        statusMessage = "Compressed ${res.saved.displayName} (${res.savedPercent}% smaller)"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(isProcessing = false, statusMessage = "Compression failed: ${e.message}")
+                }
             }
         }
     }

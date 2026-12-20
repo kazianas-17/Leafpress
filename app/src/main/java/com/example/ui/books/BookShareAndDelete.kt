@@ -39,7 +39,7 @@ import com.example.domain.model.RecentDocument
 import java.io.File
 
 internal fun RecentDocument.cleanBookTitle(): String = displayName
-    .replace(Regex("\\.(pdf|epub|docx|doc|rtf|odt)$", RegexOption.IGNORE_CASE), "")
+    .replace(Regex("\\.(pdf|epub|docx|doc|rtf|odt|xlsx|xlsb|xls|ods|pptx|ppt)$", RegexOption.IGNORE_CASE), "")
     .replace('_', ' ')
     .trim()
     .ifBlank { displayName }
@@ -51,6 +51,12 @@ internal fun DocumentType.toShareMimeType(): String = when (this) {
     DocumentType.DOCX -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     DocumentType.RTF -> "application/rtf"
     DocumentType.ODT -> "application/vnd.oasis.opendocument.text"
+    DocumentType.XLSX -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    DocumentType.XLS -> "application/vnd.ms-excel"
+    DocumentType.XLSB -> "application/vnd.ms-excel.sheet.binary.macroEnabled.12"
+    DocumentType.ODS -> "application/vnd.oasis.opendocument.spreadsheet"
+    DocumentType.PPTX -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    DocumentType.PPT -> "application/vnd.ms-powerpoint"
     DocumentType.MARKDOWN -> "text/markdown"
     DocumentType.HTML -> "text/html"
     DocumentType.TEXT -> "text/plain"

@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.data.pdf.PdfPageMetadata
 import com.example.data.pdf.PdfViewportTile
+import com.leafpress.app.engine.PdfLinkTarget
+import com.leafpress.app.engine.PdfPageLink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -130,6 +132,9 @@ fun ZoomablePdfViewer(
     listTestTag: String = "zoomable_pdf_list",
     pagePillTestTag: String = "pdf_page_indicator_pill",
     onCurrentPageChanged: (Int) -> Unit = {},
+    onLoadPageLinks: (suspend (pageIndex: Int) -> List<PdfPageLink>)? = null,
+    onExternalLinkClick: ((String) -> Unit)? = null,
+    onInternalPageJump: ((targetPage: Int, previousPage: Int) -> Unit)? = null,
     onSingleTap: (() -> Unit)? = null,
     pageOverlay: @Composable BoxScope.(pageMeta: PdfPageMetadata, pageWidthPx: Float, pageHeightPx: Float) -> Unit = { _, _, _ -> }
 ) {
@@ -158,6 +163,14 @@ fun ZoomablePdfViewer(
     val latestPan by rememberUpdatedState(panOffset)
     val latestDisableTap by rememberUpdatedState(disableTapGestures)
     val latestOnSingleTap by rememberUpdatedState(onSingleTap)
+    val latestLoadPageLinks by rememberUpdatedState(onLoadPageLinks)
+    val latestOnExternalLink by rememberUpdatedState(onExternalLinkClick)
+    val latestOnInternalJump by rememberUpdatedState(onInternalPageJump)
+
+    // In-memory LRU cache of PDF hyperlink rects per page
+    val pageLinksCache = remember(docKey, documentVersion) {
+        android.util.LruCache<Int, List<PdfPageLink>>(32)
+    }
     val latestRenderTile by rememberUpdatedState(renderViewportTile)
     val latestReleaseTile by rememberUpdatedState(onReleaseTileBitmap)
     val latestSuppressTile by rememberUpdatedState(suppressTileForPage)
@@ -244,6 +257,19 @@ fun ZoomablePdfViewer(
     LaunchedEffect(docKey, documentVersion, currentPageIndex, baseRenderWidthPx, pages.size) {
         if (viewportSize.width > 0 && pages.size > 1) {
             onPrefetchAdjacent(currentPageIndex, baseRenderWidthPx)
+        }
+    }
+
+    // Preload PDF hyperlinks for currently visible pages
+    LaunchedEffect(docKey, documentVersion, currentPageIndex, pages.size, onLoadPageLinks) {
+        val loader = latestLoadPageLinks ?: return@LaunchedEffect
+        val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+            .ifEmpty { listOf(currentPageIndex) }
+        for (idx in visibleIndices) {
+            if (idx in pages.indices && pageLinksCache.get(idx) == null) {
+                val loaded = loader(idx)
+                pageLinksCache.put(idx, loaded)
+            }
         }
     }
 
@@ -544,11 +570,67 @@ fun ZoomablePdfViewer(
                                 lastTapTimeMs = now
                                 lastTapPos = downPos
                                 val tapAction = latestOnSingleTap
-                                if (tapAction != null) {
+                                val hasLinks = latestLoadPageLinks != null
+                                if (tapAction != null || hasLinks) {
                                     pendingSingleTapJob?.cancel()
                                     pendingSingleTapJob = scope.launch {
                                         delay(240L)
-                                        tapAction()
+                                        val handledLink = if (hasLinks && latestViewportSize.width > 0) {
+                                            val layoutInfo = listState.layoutInfo
+                                            val unscaledX = (downPos.x - latestPan.x) / latestZoom
+                                            val unscaledY = (downPos.y - latestPan.y) / latestZoom
+                                            val vwPx = latestViewportSize.width.toFloat().coerceAtLeast(1f)
+                                            val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                                val top = (item.offset - layoutInfo.viewportStartOffset).toFloat()
+                                                val bottom = top + item.size.toFloat()
+                                                unscaledY in top..bottom
+                                            }
+                                            if (hitItem != null && hitItem.index in pages.indices) {
+                                                val pageIdx = hitItem.index
+                                                val top = (hitItem.offset - layoutInfo.viewportStartOffset).toFloat()
+                                                val pageMeta = pages[pageIdx]
+                                                val aspect = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
+                                                val baseHeightPx = vwPx / aspect
+                                                val normX = (unscaledX / vwPx).coerceIn(0f, 1f)
+                                                val normY = ((unscaledY - top) / baseHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                                val links = pageLinksCache.get(pageIdx)
+                                                    ?: latestLoadPageLinks?.invoke(pageIdx)?.also {
+                                                        pageLinksCache.put(pageIdx, it)
+                                                    }.orEmpty()
+                                                val hitLink = LinkLauncher.findPdfLinkAt(
+                                                    links = links,
+                                                    tapX = normX,
+                                                    tapY = normY,
+                                                    rotationDegrees = 0,
+                                                    touchMargin = 0.012f
+                                                )
+                                                when (val target = hitLink?.target) {
+                                                    is PdfLinkTarget.GoToPage -> {
+                                                        val prev = currentPageIndex
+                                                        val dest = target.pageIndex.coerceIn(0, pages.lastIndex)
+                                                        zoomScale = PdfZoomMath.MIN_SCALE
+                                                        panOffset = Offset.Zero
+                                                        isNavChromeVisible = true
+                                                        navActivityNonce++
+                                                        listState.animateScrollToItem(dest)
+                                                        latestOnInternalJump?.invoke(dest, prev)
+                                                        true
+                                                    }
+                                                    is PdfLinkTarget.Uri -> {
+                                                        latestOnExternalLink?.invoke(target.url)
+                                                        true
+                                                    }
+                                                    null -> false
+                                                }
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                        if (!handledLink) {
+                                            tapAction?.invoke()
+                                        }
                                     }
                                 }
                             }

@@ -64,10 +64,13 @@ import com.example.ui.organizer.PageOrganizerScreen
 import com.example.ui.organizer.PageOrganizerViewModel
 import com.example.ui.pdf.PdfViewerScreen
 import com.example.ui.pdf.PdfViewerViewModel
+import com.example.ui.presentation.PresentationReaderScreen
 import com.example.ui.reader.PlainTextReaderScreen
 import com.example.ui.reader.RichTextReaderScreen
 import com.example.ui.settings.AppearanceSettingsScreen
+import com.example.ui.spreadsheet.SpreadsheetReaderScreen
 import com.example.ui.tools.CombineScreen
+import com.example.ui.tools.CompressScreen
 import com.example.ui.tools.MergeScreen
 import com.example.ui.tools.SplitScreen
 import com.example.ui.tools.ToolsHubScreen
@@ -88,6 +91,7 @@ data class IncomingDocumentLaunch(
 @Serializable object MergeRoute
 @Serializable object SplitRoute
 @Serializable object CombineRoute
+@Serializable object CompressRoute
 @Serializable object AppearanceSettingsRoute
 
 @Serializable
@@ -144,6 +148,20 @@ data class DocxViewerRoute(
     val docTypeName: String = DocumentType.DOCX.name
 )
 
+@Serializable
+data class SpreadsheetReaderRoute(
+    val uriString: String,
+    val displayName: String,
+    val docTypeName: String = DocumentType.XLSX.name
+)
+
+@Serializable
+data class PresentationReaderRoute(
+    val uriString: String,
+    val displayName: String,
+    val docTypeName: String = DocumentType.PPTX.name
+)
+
 private enum class HubDestination(
     val route: Any,
     val labelRes: Int,
@@ -186,6 +204,18 @@ private val WORD_MIME_TYPES = arrayOf(
     "application/rtf",
     "text/rtf",
     "application/vnd.oasis.opendocument.text"
+)
+
+private val SPREADSHEET_MIME_TYPES = arrayOf(
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+    "application/vnd.oasis.opendocument.spreadsheet"
+)
+
+private val PRESENTATION_MIME_TYPES = arrayOf(
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-powerpoint"
 )
 
 @Composable
@@ -260,6 +290,24 @@ fun FolioApp(
                 PlainTextReaderRoute(
                     uriString = doc.uriString,
                     displayName = doc.displayName
+                )
+            )
+            DocumentType.XLSX,
+            DocumentType.XLS,
+            DocumentType.XLSB,
+            DocumentType.ODS -> navController.navigate(
+                SpreadsheetReaderRoute(
+                    uriString = doc.uriString,
+                    displayName = doc.displayName,
+                    docTypeName = doc.type.name
+                )
+            )
+            DocumentType.PPTX,
+            DocumentType.PPT -> navController.navigate(
+                PresentationReaderRoute(
+                    uriString = doc.uriString,
+                    displayName = doc.displayName,
+                    docTypeName = doc.type.name
                 )
             )
         }
@@ -399,6 +447,24 @@ fun FolioApp(
                     displayName = launch.displayName
                 )
             )
+            DocumentType.XLSX,
+            DocumentType.XLS,
+            DocumentType.XLSB,
+            DocumentType.ODS -> navController.navigate(
+                SpreadsheetReaderRoute(
+                    uriString = launch.uriString,
+                    displayName = launch.displayName,
+                    docTypeName = launch.type.name
+                )
+            )
+            DocumentType.PPTX,
+            DocumentType.PPT -> navController.navigate(
+                PresentationReaderRoute(
+                    uriString = launch.uriString,
+                    displayName = launch.displayName,
+                    docTypeName = launch.type.name
+                )
+            )
         }
         onIncomingLaunchConsumed()
     }
@@ -477,7 +543,9 @@ fun FolioApp(
                                     "text/html",
                                     "text/plain",
                                     "application/pdf",
-                                    *WORD_MIME_TYPES
+                                    *WORD_MIME_TYPES,
+                                    *SPREADSHEET_MIME_TYPES,
+                                    *PRESENTATION_MIME_TYPES
                                 )
                             )
                         },
@@ -499,7 +567,9 @@ fun FolioApp(
                                 arrayOf(
                                     "application/pdf",
                                     "application/epub+zip",
-                                    *WORD_MIME_TYPES
+                                    *WORD_MIME_TYPES,
+                                    *SPREADSHEET_MIME_TYPES,
+                                    *PRESENTATION_MIME_TYPES
                                 )
                             )
                         }
@@ -513,8 +583,15 @@ fun FolioApp(
                         onOpenOrganize = launchQuickOrganize,
                         onOpenCrop = launchQuickCrop,
                         onOpenCombine = { navController.navigate(CombineRoute) },
+                        onOpenCompress = { navController.navigate(CompressRoute) },
                         onOpenDocx = {
                             pickDocxLauncher.launch(WORD_MIME_TYPES)
+                        },
+                        onOpenSpreadsheet = {
+                            pickMultiFormatLauncher.launch(SPREADSHEET_MIME_TYPES)
+                        },
+                        onOpenPresentation = {
+                            pickMultiFormatLauncher.launch(PRESENTATION_MIME_TYPES)
                         }
                     )
                 }
@@ -553,6 +630,16 @@ fun FolioApp(
 
                 composable<CombineRoute> {
                     CombineScreen(
+                        uiState = toolsUiState,
+                        recentPdfs = recentPdfs,
+                        viewModel = toolsViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
+                composable<CompressRoute> {
+                    CompressScreen(
                         uiState = toolsUiState,
                         recentPdfs = recentPdfs,
                         viewModel = toolsViewModel,
@@ -733,6 +820,30 @@ fun FolioApp(
                         onOpenExportedPdf = { pdfDoc ->
                             openDocument(pdfDoc)
                         }
+                    )
+                }
+
+                composable<SpreadsheetReaderRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<SpreadsheetReaderRoute>()
+                    val docType = runCatching { DocumentType.valueOf(route.docTypeName) }
+                        .getOrDefault(DocumentType.XLSX)
+                    SpreadsheetReaderScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        documentType = docType,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<PresentationReaderRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<PresentationReaderRoute>()
+                    val docType = runCatching { DocumentType.valueOf(route.docTypeName) }
+                        .getOrDefault(DocumentType.PPTX)
+                    PresentationReaderScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        documentType = docType,
+                        onBack = { navController.popBackStack() }
                     )
                 }
             }
