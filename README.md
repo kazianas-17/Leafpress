@@ -6,7 +6,7 @@
   <h3>Free, open-source, zero-ads PDF toolkit and distraction-free e-book reader for Android.</h3>
 
   <p>
-    Merge, split, crop, organize, and annotate PDFs, or settle into a quiet reading sanctuary for EPUB, PDF, DOCX, Markdown, HTML, and TXT.<br />
+    Merge, split, crop, organize, and annotate PDFs, or settle into a quiet reading sanctuary for EPUB, PDF, Word, Markdown, HTML, and TXT.<br />
     Zero ads, zero accounts, 100% offline: everything stays on your phone.
   </p>
 
@@ -58,11 +58,12 @@ Most mobile PDF apps bury simple tasks behind subscriptions, trackers, cloud upl
 - **Strictly on-device:** All PDF editing, rendering, and book parsing happen locally on your phone. Your files never leave your device.
 
 ### PDF Studio Tools
-- **Merge PDFs:** Join multiple PDF files into a single document.
-- **Split PDF:** Extract specific pages or custom page ranges cleanly.
+- **Merge PDFs:** Join multiple PDF files into a single document _in a second_.
+- **Split PDF:** Extract specific pages or custom page ranges cleanly _takes just a second_.
 - **Organize Pages:** Reorder and rotate pages visually.
 - **Crop Pages:** Trim unwanted margins cleanly across pages.
 - **Combine to PDF:** Turn images and existing PDFs into one unified PDF.
+- **Compress PDFs:** Reduce PDF files size by compressing.
 - **Annotate:** Highlight and mark up documents directly on-device.
 
 ### Distraction-Free Books Sanctuary
@@ -71,7 +72,7 @@ Most mobile PDF apps bury simple tasks behind subscriptions, trackers, cloud upl
 - **Reading Comfort themes:** Switch instantly between **Light**, **Warm Sepia**, **Dark**, and **Pure Black (AMOLED)**, plus customizable typography and spacing for EPUBs.
 
 ### Multi-Format Viewer & Instant Quick Preview
-- **Wide format support:** Open and read **PDF**, **EPUB**, **DOCX**, **Markdown (`.md`)**, **HTML**, and **Plain Text (`.txt`)** natively.
+- **Wide format support:** Open and read **PDF**, **EPUB**, **.doc**, **.docx**, .**xlsx**, **.xls**, .**xlsb**, **.ods**, **.csv**, **.pptx**, **.ppt**, **.potx**, **.pot**, **.ppsx**, **.pps**, **Markdown (`.md`)**, **HTML**, and **Plain Text (`.txt`)** natively.
 - **Quick Preview from other apps:** Open documents directly from WhatsApp, Gmail, or your file manager in a fast, zoomable preview—then tap **⋮ → Open in Leafpress** whenever you want to import and keep them.
 
 ### Material 3 Expressive & Deep Theming
@@ -117,7 +118,7 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 * **Language & UI:** Kotlin, Jetpack Compose, Material 3 Expressive (`M3 Expressive`), and Rust (JNI native engines)
 * **Architecture:** MVVM & Clean Architecture, Kotlin Coroutines & StateFlow, lazy-loaded native `.so` bridges (`arm64-v8a`, `armeabi-v7a`, `x86_64`)
-* **PDF Engine:** Android `PdfRenderer` (high-DPI viewing) & native Rust `lopdf` (on-device merge, split, organize, rotate, compress, and clickable link extraction — zero `PdfBox-Android`)
+* **PDF Engine:** Android `PdfRenderer` (high-DPI viewing) & native Rust `lopdf` (on-device merge, split, organize, rotate, compress, and clickable link extraction — no `PdfBox-Android`)
 * **Office Document Engines (View-Only, Native Rust):**
   * **Word:** `storytold/wordcraft` (`.doc`, `.docx`, `.rtf`, `.odt`) + automatic Bijoy ANSI to Unicode Bangla pre-processing & bundled open metric-compatible fonts (`Carlito`, `Liberation`, `Noto Sans Bengali`)
   * **Spreadsheets:** `storytold/gridcraft` (`.xlsx`, `.xls`, `.xlsb`, `.ods`, `.csv`) with styling, merged cells, number formatting, and embedded images
