@@ -115,12 +115,17 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 ## Tech Stack
 
-- **Language & UI:** Kotlin, Jetpack Compose, Material 3 Expressive (`M3 Expressive`)
-- **Architecture:** MVVM & Clean Architecture, Kotlin Coroutines & StateFlow
-- **PDF Engine:** Android `PdfRenderer` (hardware-accelerated viewing) & `PdfBox-Android` (on-device manipulation)
-- **Document Parsing:** Native Android `XmlPullParser` + `ZipInputStream` (lightweight pure-Kotlin EPUB & DOCX parsing)
-- **Persistence & Media:** Room, SharedPreferences/DataStore, Coil, AndroidX `SplashScreen` API
-- **CI/CD:** Automated multi-ABI signed APK builds via GitHub Actions
+* **Language & UI:** Kotlin, Jetpack Compose, Material 3 Expressive (`M3 Expressive`), and Rust (JNI native engines)
+* **Architecture:** MVVM & Clean Architecture, Kotlin Coroutines & StateFlow, lazy-loaded native `.so` bridges (`arm64-v8a`, `armeabi-v7a`, `x86_64`)
+* **PDF Engine:** Android `PdfRenderer` (high-DPI viewing) & native Rust `lopdf` (on-device merge, split, organize, rotate, compress, and clickable link extraction — zero `PdfBox-Android`)
+* **Office Document Engines (View-Only, Native Rust):**
+  * **Word:** `storytold/wordcraft` (`.doc`, `.docx`, `.rtf`, `.odt`) + automatic Bijoy ANSI to Unicode Bangla pre-processing & bundled open metric-compatible fonts (`Carlito`, `Liberation`, `Noto Sans Bengali`)
+  * **Spreadsheets:** `storytold/gridcraft` (`.xlsx`, `.xls`, `.xlsb`, `.ods`, `.csv`) with styling, merged cells, number formatting, and embedded images
+  * **Presentations:** `storytold/deckcraft` (`.pptx`, `.ppt`, `.potx`, `.ppsx`) CPU slide rasterization (`vello_cpu`) with fullscreen Presentation Mode and clickable links
+* **E-Books & Text Parsing:** Native Android `XmlPullParser` + `ZipInputStream` (lightweight pure-Kotlin EPUB, Markdown, HTML, and TXT reader)
+* **Persistence & Media:** Room, SharedPreferences/DataStore, Coil, AndroidX `SplashScreen` API
+* **CI/CD & Optimization:** Parallel multi-ABI Rust (`cargo-ndk`, `fat` LTO, `llvm-strip`) & signed R8-shrunk Android APK builds via GitHub Actions
+
 
 ---
 
