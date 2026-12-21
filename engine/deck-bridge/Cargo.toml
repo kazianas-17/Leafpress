@@ -1,0 +1,16 @@
+[package]
+name = "leafpress-deck-bridge"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "leafpress_deck"
+crate-type = ["cdylib"]
+
+[dependencies]
+deckcraft-model = { path = "../../crates/model" }
+deckcraft-ppt = { path = "../../crates/ppt" }
+deckcraft-pptx = { path = "../../crates/pptx" }
+deckcraft-render = { path = "../../crates/render" }
+jni = "0.21"
+serde_json = { workspace = true }

@@ -1,12 +1,20 @@
-name: Build WordCraft Native Engine
+name: Build Leafpress Native Engines
 
 on:
   workflow_dispatch:
     inputs:
       wordcraft_ref:
-        description: "Pinned storytold/wordcraft git tag or commit"
+        description: "Pinned storytold/wordcraft tag"
         required: true
         default: "v0.21.0"
+      deckcraft_ref:
+        description: "Pinned storytold/deckcraft tag"
+        required: true
+        default: "v0.20.0"
+      gridcraft_ref:
+        description: "Pinned storytold/gridcraft tag"
+        required: true
+        default: "v0.20.0"
 
 permissions:
   contents: write
@@ -16,9 +24,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
-        include:
+        engine:
+          - key: word
+            repo: storytold/wordcraft
+            bridge_dir: engine/word-bridge
+            pkg: leafpress-word-bridge
+            lib: libleafpress_word.so
+          - key: deck
+            repo: storytold/deckcraft
+            bridge_dir: engine/deck-bridge
+            pkg: leafpress-deck-bridge
+            lib: libleafpress_deck.so
+          - key: grid
+            repo: storytold/gridcraft
+            bridge_dir: engine/grid-bridge
+            pkg: leafpress-grid-bridge
+            lib: libleafpress_grid.so
+        arch:
           - abi: arm64-v8a
             target: aarch64-linux-android
           - abi: armeabi-v7a
@@ -30,25 +54,34 @@ jobs:
       - name: Checkout Leafpress
         uses: actions/checkout@v4
 
-      - name: Checkout Pinned WordCraft Source
+      - name: Resolve Pinned Ref
+        id: ref
+        run: |
+          case "${{ matrix.engine.key }}" in
+            word) echo "tag=${{ inputs.wordcraft_ref || 'v0.21.0' }}" >> "$GITHUB_OUTPUT" ;;
+            deck) echo "tag=${{ inputs.deckcraft_ref || 'v0.20.0' }}" >> "$GITHUB_OUTPUT" ;;
+            grid) echo "tag=${{ inputs.gridcraft_ref || 'v0.20.0' }}" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Checkout ${{ matrix.engine.repo }} (${{ steps.ref.outputs.tag }})
         uses: actions/checkout@v4
         with:
-          repository: storytold/wordcraft
-          ref: ${{ inputs.wordcraft_ref || 'v0.21.0' }}
-          path: wordcraft-src
+          repository: ${{ matrix.engine.repo }}
+          ref: ${{ steps.ref.outputs.tag }}
+          path: upstream-src
           fetch-depth: 1
 
-      - name: Inject Leafpress Core Bridge Into WordCraft Workspace
+      - name: Inject ${{ matrix.engine.pkg }} Into Upstream Workspace
         run: |
-          rm -rf wordcraft-src/apps/leafpress-word-bridge
-          cp -r engine/word-bridge wordcraft-src/apps/leafpress-word-bridge
+          rm -rf upstream-src/apps/${{ matrix.engine.pkg }}
+          cp -r ${{ matrix.engine.bridge_dir }} upstream-src/apps/${{ matrix.engine.pkg }}
 
-      - name: Install Rust Toolchain and Target (${{ matrix.target }})
+      - name: Install Rust Toolchain and Target (${{ matrix.arch.target }})
         run: |
           rustup update stable
           rustup default stable
           rustc --version
-          rustup target add ${{ matrix.target }}
+          rustup target add ${{ matrix.arch.target }}
 
       - name: Install cargo-ndk 4.1.2
         uses: taiki-e/install-action@v2
@@ -71,8 +104,8 @@ jobs:
           test -d "$NDK_DIR"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
 
-      - name: Build libleafpress_word.so (${{ matrix.abi }}, Fat LTO + 16KB Aligned)
-        working-directory: wordcraft-src
+      - name: Build ${{ matrix.engine.lib }} (${{ matrix.arch.abi }}, Fat LTO + 16KB Aligned)
+        working-directory: upstream-src
         env:
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--gc-sections"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "z"
@@ -84,37 +117,39 @@ jobs:
           mkdir -p ../jniLibs
           cargo ndk \
             --platform 24 \
-            -t ${{ matrix.abi }} \
+            -t ${{ matrix.arch.abi }} \
             -o ../jniLibs \
-            build -p leafpress-word-bridge --release
+            build -p ${{ matrix.engine.pkg }} --release
           LLVM_STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-          "$LLVM_STRIP" --strip-unneeded ../jniLibs/${{ matrix.abi }}/libleafpress_word.so
-          ls -lh ../jniLibs/${{ matrix.abi }}/libleafpress_word.so
+          "$LLVM_STRIP" --strip-unneeded ../jniLibs/${{ matrix.arch.abi }}/${{ matrix.engine.lib }}
+          ls -lh ../jniLibs/${{ matrix.arch.abi }}/${{ matrix.engine.lib }}
 
-      - name: Upload ${{ matrix.abi }} Library
+      - name: Upload ${{ matrix.engine.key }}-${{ matrix.arch.abi }}
         uses: actions/upload-artifact@v4
         with:
-          name: jni-${{ matrix.abi }}
-          path: jniLibs/${{ matrix.abi }}/libleafpress_word.so
+          name: jni-${{ matrix.engine.key }}-${{ matrix.arch.abi }}
+          path: jniLibs/${{ matrix.arch.abi }}/${{ matrix.engine.lib }}
 
   package-release:
     needs: build-abi
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download All ABI Libraries
+      - name: Download All Native Libraries
         uses: actions/download-artifact@v4
         with:
           pattern: jni-*
-          path: prebuilt/jniLibs
+          path: prebuilt/raw
 
-      - name: Normalize ABI Directory Names
+      - name: Assemble ABI Directories
         run: |
           for abi in arm64-v8a armeabi-v7a x86_64; do
             mkdir -p "prebuilt/jniLibs/$abi"
-            mv "prebuilt/jniLibs/jni-$abi/libleafpress_word.so" "prebuilt/jniLibs/$abi/libleafpress_word.so"
-            rmdir "prebuilt/jniLibs/jni-$abi"
+            mv "prebuilt/raw/jni-word-$abi/libleafpress_word.so" "prebuilt/jniLibs/$abi/"
+            mv "prebuilt/raw/jni-deck-$abi/libleafpress_deck.so" "prebuilt/jniLibs/$abi/"
+            mv "prebuilt/raw/jni-grid-$abi/libleafpress_grid.so" "prebuilt/jniLibs/$abi/"
           done
+          rm -rf prebuilt/raw
           ls -lh prebuilt/jniLibs/*/*.so
 
       - name: Bundle Core Open Metric-Compatible & Bangla Fonts
@@ -139,7 +174,7 @@ jobs:
           \) -exec cp {} prebuilt/word-fonts/ \;
           ls -lh prebuilt/word-fonts/
 
-      - name: Package Native Engine & Fonts
+      - name: Package Native Engines & Fonts
         run: |
           tar -czf leafpress-word-engine.tar.gz prebuilt
 
@@ -153,8 +188,7 @@ jobs:
           else
             gh release create word-engine-prebuilt leafpress-word-engine.tar.gz \
               -R "${{ github.repository }}" \
-              --title "WordCraft Native Engine (Prebuilt)" \
-              --notes "Prebuilt libleafpress_word.so (WordCraft + lopdf PDF tools/links + calamine spreadsheets) and open document fonts." \
+              --title "Leafpress Native Engines (Prebuilt)" \
+              --notes "Prebuilt view-only libleafpress_word.so (WordCraft + lopdf), libleafpress_deck.so (DeckCraft), and libleafpress_grid.so (GridCraft) plus open document fonts." \
               --prerelease
           fi
-

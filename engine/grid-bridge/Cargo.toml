@@ -1,0 +1,16 @@
+[package]
+name = "leafpress-grid-bridge"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "leafpress_grid"
+crate-type = ["cdylib"]
+
+[dependencies]
+gridcraft-core = { path = "../../crates/core" }
+gridcraft-model = { path = "../../crates/model" }
+gridcraft-numfmt = { path = "../../crates/numfmt" }
+gridcraft-xlsx = { path = "../../crates/xlsx" }
+jni = "0.21"
+serde_json = { workspace = true }

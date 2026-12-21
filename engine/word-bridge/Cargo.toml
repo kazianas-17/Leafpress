@@ -8,7 +8,6 @@ name = "leafpress_word"
 crate-type = ["cdylib"]
 
 [dependencies]
-calamine = "0.40"
 jni = "0.21"
 lopdf = "0.48"
 serde_json = { workspace = true }
