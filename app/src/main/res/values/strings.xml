@@ -35,7 +35,11 @@
     <string name="fab_open_menu">Open file menu</string>
     <string name="fab_open_pdf">Open PDF</string>
     <string name="fab_open_docx">Open Word (DOC, DOCX, RTF, ODT)</string>
+    <string name="fab_open_sheets">Open Sheets (XLSX, XLS, ODS)</string>
+    <string name="fab_open_slides">Open Slides (PPTX)</string>
     <string name="fab_combine_images">Combine Images &amp; PDFs</string>
+    <string name="action_compress">Compress PDF</string>
+    <string name="action_compress_sub">Shrink PDF size</string>
 
     <!-- Document Actions & Dialogs -->
     <string name="cd_back">Navigate back</string>

@@ -66,7 +66,7 @@ import com.example.ui.theme.HighlightSky
 import com.example.ui.theme.HighlightYellow
 
 /**
- * Shared bottom sheet for managing Bookmarks, Highlights, and Margin Notes inside Folio's Book Readers.
+ * Shared bottom sheet for managing Bookmarks, Highlights, and Margin Notes inside Leafpress's Book Readers.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable

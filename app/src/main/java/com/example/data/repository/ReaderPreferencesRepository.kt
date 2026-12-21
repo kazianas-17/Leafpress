@@ -45,7 +45,7 @@ class ReaderPreferencesRepository(context: Context) {
             txtFontSizeSp = prefs.getFloat(KEY_TXT_FONT_SIZE, 16f).coerceIn(12f, 28f),
             txtLineHeightMultiplier = prefs.getFloat(KEY_TXT_LINE_HEIGHT, 1.55f).coerceIn(1.15f, 2.2f),
             txtFontFamily = txtFont,
-            htmlApplyFolioTheme = prefs.getBoolean(KEY_HTML_FOLIO_THEME, true)
+            htmlApplyLeafpressTheme = prefs.getBoolean(KEY_HTML_LEAFPRESS_THEME, true)
         )
     }
 
@@ -94,13 +94,13 @@ class ReaderPreferencesRepository(context: Context) {
         _settings.update { it.copy(txtFontFamily = family) }
     }
 
-    fun setHtmlApplyFolioTheme(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_HTML_FOLIO_THEME, enabled).apply()
-        _settings.update { it.copy(htmlApplyFolioTheme = enabled) }
+    fun setHtmlApplyLeafpressTheme(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HTML_LEAFPRESS_THEME, enabled).apply()
+        _settings.update { it.copy(htmlApplyLeafpressTheme = enabled) }
     }
 
     companion object {
-        private const val PREFS_NAME = "folio_reader_comfort_prefs"
+        private const val PREFS_NAME = "folio_reader_comfort_prefs" // Legacy prefs name kept for existing installs
         private const val KEY_PAPER_THEME = "paper_theme"
         private const val KEY_BRIGHTNESS = "brightness"
         private const val KEY_EPUB_FONT_SIZE = "epub_font_size"
@@ -109,6 +109,6 @@ class ReaderPreferencesRepository(context: Context) {
         private const val KEY_TXT_FONT_SIZE = "txt_font_size"
         private const val KEY_TXT_LINE_HEIGHT = "txt_line_height"
         private const val KEY_TXT_FONT = "txt_font_family"
-        private const val KEY_HTML_FOLIO_THEME = "html_apply_folio_theme"
+        private const val KEY_HTML_LEAFPRESS_THEME = "html_apply_folio_theme" // Legacy key kept for existing installs
     }
 }

@@ -100,7 +100,7 @@ fun RichTextReaderScreen(
         )
     }
 
-    LaunchedEffect(uriString, documentType, tokens, comfort.htmlApplyFolioTheme) {
+    LaunchedEffect(uriString, documentType, tokens, comfort.htmlApplyLeafpressTheme) {
         isLoading = if (documentType == DocumentType.MARKDOWN) rawMarkdown.isEmpty() else styledHtml.isEmpty()
         errorMessage = null
         try {
@@ -112,7 +112,7 @@ fun RichTextReaderScreen(
                 displayName = displayName,
                 type = documentType,
                 tokens = tokens,
-                applyAdaptiveThemeForHtml = comfort.htmlApplyFolioTheme
+                applyAdaptiveThemeForHtml = comfort.htmlApplyLeafpressTheme
             )
             styledHtml = content.styledDocumentHtml
             isLoading = false
@@ -260,9 +260,9 @@ fun RichTextReaderScreen(
                     actions = {
                         if (documentType == DocumentType.HTML) {
                             FilterChip(
-                                selected = comfort.htmlApplyFolioTheme,
+                                selected = comfort.htmlApplyLeafpressTheme,
                                 onClick = {
-                                    readerPreferencesRepository.setHtmlApplyFolioTheme(!comfort.htmlApplyFolioTheme)
+                                    readerPreferencesRepository.setHtmlApplyLeafpressTheme(!comfort.htmlApplyLeafpressTheme)
                                     autoHideTrigger++
                                 },
                                 label = { Text("Theme") },

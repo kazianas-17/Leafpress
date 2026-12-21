@@ -5,7 +5,7 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.demo.DemoDocumentGenerator
 import com.example.data.epub.EpubParser
-import com.example.data.local.FolioDatabase
+import com.example.data.local.LeafpressDatabase
 import com.example.data.pdf.PdfRenderEngine
 import com.example.data.pptx.PptxLinkTarget
 import com.example.data.pptx.PptxSlideElement
@@ -52,14 +52,14 @@ class NativeExpansionTest {
     val tempFolder = TemporaryFolder()
 
     private lateinit var context: Context
-    private lateinit var db: FolioDatabase
+    private lateinit var db: LeafpressDatabase
     private lateinit var renderEngine: PdfRenderEngine
     private lateinit var repository: DocumentRepository
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        db = androidx.room.Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java)
+        db = androidx.room.Room.inMemoryDatabaseBuilder(context, LeafpressDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         renderEngine = PdfRenderEngine(context)

@@ -175,7 +175,7 @@ class PdfManipulationEngine(private val context: Context) {
         annotations: DocumentAnnotations
     ): SavedPdfResult = withContext(Dispatchers.IO) {
         val tempInput = copyUriToTempPdf(sourceUriString, "ann_src_")
-        val tempOut = File.createTempFile("folio_annotated_", ".pdf", toolsTmpDir())
+        val tempOut = File.createTempFile("leafpress_annotated_", ".pdf", toolsTmpDir())
         try {
             val strokesByPage = annotations.strokes.groupBy { it.pageIndex }
             val notesByPage = annotations.textNotes.groupBy { it.pageIndex }
@@ -350,7 +350,7 @@ class PdfManipulationEngine(private val context: Context) {
         destinationUri: Uri,
         annotations: DocumentAnnotations = DocumentAnnotations()
     ): Boolean = withContext(Dispatchers.IO) {
-        val tempFile = File.createTempFile("folio_export_", ".pdf", toolsTmpDir())
+        val tempFile = File.createTempFile("leafpress_export_", ".pdf", toolsTmpDir())
         try {
             if (annotations.isEmpty) {
                 openInputStream(sourceUriString).use { input ->
@@ -385,7 +385,7 @@ class PdfManipulationEngine(private val context: Context) {
     ): SavedPdfResult = withContext(Dispatchers.IO) {
         require(pages.isNotEmpty()) { "Document must contain at least one page." }
         val tempInput = copyUriToTempPdf(sourceUriString, "org_src_")
-        val tempOut = File.createTempFile("folio_org_", ".pdf", toolsTmpDir())
+        val tempOut = File.createTempFile("leafpress_org_", ".pdf", toolsTmpDir())
         try {
             val operations = pages.map { item ->
                 PdfPageOperation(
@@ -436,7 +436,7 @@ class PdfManipulationEngine(private val context: Context) {
         scope: CropScope
     ): SavedPdfResult = withContext(Dispatchers.IO) {
         val tempInput = copyUriToTempPdf(sourceUriString, "crop_src_")
-        val tempOut = File.createTempFile("folio_crop_", ".pdf", toolsTmpDir())
+        val tempOut = File.createTempFile("leafpress_crop_", ".pdf", toolsTmpDir())
         try {
             ParcelFileDescriptor.open(tempInput, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
@@ -511,7 +511,7 @@ class PdfManipulationEngine(private val context: Context) {
     ): SavedPdfResult = withContext(Dispatchers.IO) {
         require(sourceUriStrings.size >= 2) { "Select at least 2 PDFs to merge." }
         val tempInputs = mutableListOf<File>()
-        val tempOut = File.createTempFile("folio_merge_", ".pdf", toolsTmpDir())
+        val tempOut = File.createTempFile("leafpress_merge_", ".pdf", toolsTmpDir())
         try {
             sourceUriStrings.forEachIndexed { idx, uriStr ->
                 tempInputs.add(copyUriToTempPdf(uriStr, "merge_${idx}_"))
@@ -601,7 +601,7 @@ class PdfManipulationEngine(private val context: Context) {
         destinationSafUri: Uri? = null
     ): CompressedPdfResult = withContext(Dispatchers.IO) {
         val tempInput = copyUriToTempPdf(sourceUriString, "compress_src_")
-        val tempOut = File.createTempFile("folio_compressed_", ".pdf", toolsTmpDir())
+        val tempOut = File.createTempFile("leafpress_compressed_", ".pdf", toolsTmpDir())
         try {
             val originalSize = tempInput.length()
             val result = PdfNativeBridge.compressPdf(tempInput, tempOut)
@@ -646,7 +646,7 @@ class PdfManipulationEngine(private val context: Context) {
         }
 
         val tempFiles = mutableListOf<File>()
-        val tempOut = File.createTempFile("folio_combine_", ".pdf", toolsTmpDir())
+        val tempOut = File.createTempFile("leafpress_combine_", ".pdf", toolsTmpDir())
         try {
             val outDoc = PdfDocument()
             var outPageNumber = 0

@@ -5,7 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.demo.DemoDocumentGenerator
 import com.example.data.epub.EpubParser
-import com.example.data.local.FolioDatabase
+import com.example.data.local.LeafpressDatabase
 import com.example.data.pdf.PdfRenderEngine
 import com.example.data.repository.DocumentRepository
 import com.example.data.repository.ThemePreferencesRepository
@@ -60,7 +60,7 @@ class LeafpressSanctuaryAndThemeTest {
         context.getSharedPreferences(DocumentRepository.SAMPLE_PREFS_NAME, Context.MODE_PRIVATE)
             .edit().clear().commit()
 
-        val db = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java)
+        val db = Room.inMemoryDatabaseBuilder(context, LeafpressDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         val renderEngine = PdfRenderEngine(context)

@@ -19,7 +19,7 @@ import androidx.core.view.WindowCompat
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.ThemeSettings
 
-val FolioShapes = Shapes(
+val LeafpressShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(18.dp),
@@ -29,7 +29,7 @@ val FolioShapes = Shapes(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun FolioTheme(
+fun LeafpressTheme(
     themeSettings: ThemeSettings = ThemeSettings(),
     content: @Composable () -> Unit
 ) {
@@ -68,8 +68,8 @@ fun FolioTheme(
     MaterialExpressiveTheme(
         colorScheme = finalColorScheme,
         motionScheme = MotionScheme.expressive(),
-        shapes = FolioShapes,
-        typography = FolioTypography,
+        shapes = LeafpressShapes,
+        typography = LeafpressTypography,
         content = content
     )
 }

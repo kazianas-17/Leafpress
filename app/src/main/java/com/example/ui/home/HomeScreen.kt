@@ -38,10 +38,12 @@ import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
@@ -99,6 +101,8 @@ import com.example.data.pdf.PdfRenderEngine
 import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import com.example.domain.model.RecentFilter
+import com.example.ui.components.AboutLeafpressSheet
+import com.example.ui.components.LeafpressAboutFooter
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -118,11 +122,14 @@ fun HomeScreen(
     onQuickCrop: () -> Unit,
     onPickPdf: () -> Unit,
     onPickDocx: () -> Unit,
+    onPickSpreadsheet: () -> Unit = {},
+    onPickPresentation: () -> Unit = {},
     onPickMultiFormat: () -> Unit = onPickDocx,
     onOpenAppearanceSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var hasEntered by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { hasEntered = true }
 
@@ -316,6 +323,13 @@ fun HomeScreen(
                         )
                     }
                 }
+
+                item(key = "home_about_footer") {
+                    LeafpressAboutFooter(
+                        onClick = { showAboutSheet = true },
+                        tag = "home_about_footer"
+                    )
+                }
             }
         }
 
@@ -356,7 +370,7 @@ fun HomeScreen(
                     onPickPdf()
                 },
                 icon = { Icon(Icons.Filled.PictureAsPdf, contentDescription = null) },
-                text = { Text(stringResource(R.string.fab_open_pdf)) },
+                text = { Text(stringResource(R.string.fab_open_pdf), maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_pdf")
             )
             FloatingActionButtonMenuItem(
@@ -365,8 +379,26 @@ fun HomeScreen(
                     onPickDocx()
                 },
                 icon = { Icon(Icons.Filled.Description, contentDescription = null) },
-                text = { Text(stringResource(R.string.fab_open_docx)) },
+                text = { Text(stringResource(R.string.fab_open_docx), maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_docx")
+            )
+            FloatingActionButtonMenuItem(
+                onClick = {
+                    fabMenuExpanded = false
+                    onPickSpreadsheet()
+                },
+                icon = { Icon(Icons.Filled.GridOn, contentDescription = null) },
+                text = { Text(stringResource(R.string.fab_open_sheets), maxLines = 1, softWrap = false) },
+                modifier = Modifier.testTag("fab_menu_open_sheets")
+            )
+            FloatingActionButtonMenuItem(
+                onClick = {
+                    fabMenuExpanded = false
+                    onPickPresentation()
+                },
+                icon = { Icon(Icons.Filled.Slideshow, contentDescription = null) },
+                text = { Text(stringResource(R.string.fab_open_slides), maxLines = 1, softWrap = false) },
+                modifier = Modifier.testTag("fab_menu_open_slides")
             )
             FloatingActionButtonMenuItem(
                 onClick = {
@@ -374,7 +406,7 @@ fun HomeScreen(
                     onPickMultiFormat()
                 },
                 icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
-                text = { Text("Open EPUB / MD / HTML / TXT") },
+                text = { Text("Open EPUB / MD / HTML / TXT", maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_multi")
             )
             FloatingActionButtonMenuItem(
@@ -383,11 +415,16 @@ fun HomeScreen(
                     onNavigateCombine()
                 },
                 icon = { Icon(Icons.Filled.Collections, contentDescription = null) },
-                text = { Text(stringResource(R.string.fab_combine_images)) },
+                text = { Text(stringResource(R.string.fab_combine_images), maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_combine")
             )
         }
     }
+
+    AboutLeafpressSheet(
+        visible = showAboutSheet,
+        onDismiss = { showAboutSheet = false }
+    )
 }
 
 @Composable

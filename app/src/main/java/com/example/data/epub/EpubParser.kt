@@ -120,7 +120,7 @@ class EpubParser(private val context: Context) {
 
     /**
      * Loads a chapter's extracted XHTML/HTML from disk, sanitizes active scripts/handlers,
-     * and injects Folio's Reading Comfort CSS theme. Relative local images resolve natively
+     * and injects Leafpress's Reading Comfort CSS theme. Relative local images resolve natively
      * via WebView baseUrl ("file://<chapterDir>/") when allowFileAccess = true.
      */
     suspend fun renderChapterHtml(
@@ -134,13 +134,13 @@ class EpubParser(private val context: Context) {
                 val mime = guessImageMime(coverFile.name)
                 val b64 = Base64.encodeToString(coverFile.readBytes(), Base64.NO_WRAP)
                 """
-                    <div class="folio-cover-wrap">
-                      <img class="folio-cover-img" src="data:${mime};base64,${b64}" alt="Book Cover" />
+                    <div class="leafpress-cover-wrap">
+                      <img class="leafpress-cover-img" src="data:${mime};base64,${b64}" alt="Book Cover" />
                     </div>
                 """.trimIndent()
             } else {
                 """
-                    <div class="folio-cover-wrap">
+                    <div class="leafpress-cover-wrap">
                       <p><em>Cover image unavailable.</em></p>
                     </div>
                 """.trimIndent()
@@ -161,7 +161,7 @@ class EpubParser(private val context: Context) {
             bodyOnly
         }
         val finalBody = if (chapter.isCover) {
-            """<div class="folio-cover-wrap">$processedBody</div>"""
+            """<div class="leafpress-cover-wrap">$processedBody</div>"""
         } else {
             processedBody
         }
@@ -265,7 +265,7 @@ class EpubParser(private val context: Context) {
             val coverSection = EpubChapter(
                 index = 0,
                 title = "Cover",
-                href = "__folio_cover__",
+                href = "__leafpress_cover__",
                 localFilePath = "",
                 isCover = true,
                 coverFilePath = durableCoverPath
@@ -785,7 +785,7 @@ class EpubParser(private val context: Context) {
                   word-wrap: break-word;
                   overflow-wrap: break-word;
                 }
-                .folio-cover-wrap {
+                .leafpress-cover-wrap {
                   min-height: 82vh;
                   display: flex;
                   flex-direction: column;
@@ -793,9 +793,9 @@ class EpubParser(private val context: Context) {
                   justify-content: center;
                   background-color: $bgHex;
                 }
-                .folio-cover-wrap img,
-                .folio-cover-wrap svg,
-                .folio-cover-img {
+                .leafpress-cover-wrap img,
+                .leafpress-cover-wrap svg,
+                .leafpress-cover-img {
                   max-width: 92% !important;
                   max-height: 75vh !important;
                   width: auto !important;

@@ -229,7 +229,7 @@ class DocxEngine(private val context: Context) {
             val pdfFileName = "$stem.pdf"
 
             if (destinationSafUri != null) {
-                val tempFile = File.createTempFile("folio_docx_pdf_", ".pdf", context.cacheDir)
+                val tempFile = File.createTempFile("leafpress_docx_pdf_", ".pdf", context.cacheDir)
                 try {
                     FileOutputStream(tempFile).use { pdfDocument.writeTo(it) }
                     context.contentResolver.openOutputStream(destinationSafUri, "wt")?.use { out ->

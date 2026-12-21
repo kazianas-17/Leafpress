@@ -280,7 +280,7 @@ class DocumentRepository(
 
     /**
      * Copies a transient external content:// URI (e.g., from WhatsApp, Gmail, or Files) into
-     * Folio's durable filesDir/imported/ directory so temporary permissions are never revoked.
+     * Leafpress's durable filesDir/imported/ directory so temporary permissions are never revoked.
      */
     suspend fun importExternalUriToInternalStorage(
         uri: Uri,

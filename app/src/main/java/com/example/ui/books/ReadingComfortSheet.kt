@@ -120,7 +120,7 @@ fun ApplyReaderSystemBarsEffect(paperTheme: ReaderPaperTheme) {
 }
 
 /**
- * Compact Reading Comfort bottom sheet shared by Folio's PDF and EPUB Book Readers:
+ * Compact Reading Comfort bottom sheet shared by Leafpress's PDF and EPUB Book Readers:
  * - 4 paper themes (Light, Warm Sepia, Dark, Pure Black AMOLED)
  * - Brightness slider with Auto reset
  * - For EPUBs: font size slider, line height slider, and Serif/Sans toggle

@@ -15,7 +15,7 @@ import java.io.InputStream
 
 /**
  * Pure-Kotlin offline converter for DOCX, EPUB, HTML, Markdown, and Plain Text into
- * sanitized, Material 3 theme-styled HTML for Folio's sandboxed WebView readers and QuickPreviewActivity.
+ * sanitized, Material 3 theme-styled HTML for Leafpress's sandboxed WebView readers and QuickPreviewActivity.
  */
 class UniversalDocumentHtmlConverter(
     private val context: Context,
@@ -149,7 +149,7 @@ class UniversalDocumentHtmlConverter(
 
     /**
      * Strips scripts/iframes/event handlers while preserving the document's own CSS <style>
-     * when the user toggles Folio Adaptive Reading Theme OFF for an offline HTML file.
+     * when the user toggles Leafpress Adaptive Reading Theme OFF for an offline HTML file.
      */
     private fun stripActiveContentKeepStyles(raw: String): String {
         return raw

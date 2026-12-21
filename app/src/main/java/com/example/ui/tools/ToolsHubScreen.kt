@@ -18,14 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
-import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
-import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MergeType
-import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +31,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,10 +45,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.components.AboutLeafpressSheet
+import com.example.ui.components.LeafpressAboutFooter
 
 /**
- * Dedicated Tools tab hosting the full expressive bento grid for Merge, Split, Organize,
- * Crop, Combine to PDF, and Open DOCX.
+ * Dedicated Tools tab focused cleanly on offline PDF utilities in a balanced 2-column bento grid:
+ * Merge PDFs, Split PDF, Organize, Crop Pages, Combine to PDF, and Compress PDF.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,12 +60,11 @@ fun ToolsHubScreen(
     onOpenOrganize: () -> Unit,
     onOpenCrop: () -> Unit,
     onOpenCombine: () -> Unit,
-    onOpenCompress: () -> Unit = {},
-    onOpenDocx: () -> Unit,
-    onOpenSpreadsheet: () -> Unit = {},
-    onOpenPresentation: () -> Unit = {},
+    onOpenCompress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showAboutSheet by rememberSaveable { mutableStateOf(false) }
+
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
             title = {
@@ -82,12 +84,12 @@ fun ToolsHubScreen(
                 .fillMaxSize()
                 .align(Alignment.CenterHorizontally)
                 .widthIn(max = 760.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
                 Text(
-                    text = "All tools run 100% locally on your device.",
+                    text = "All PDF tools run 100% locally on your device.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp)
@@ -107,7 +109,7 @@ fun ToolsHubScreen(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         onClick = onOpenMerge,
                         modifier = Modifier
-                            .weight(1.15f)
+                            .weight(1f)
                             .testTag("tools_bento_merge")
                     )
                     ToolsBentoCard(
@@ -118,7 +120,7 @@ fun ToolsHubScreen(
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         onClick = onOpenSplit,
                         modifier = Modifier
-                            .weight(0.85f)
+                            .weight(1f)
                             .testTag("tools_bento_split")
                     )
                 }
@@ -137,7 +139,7 @@ fun ToolsHubScreen(
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         onClick = onOpenOrganize,
                         modifier = Modifier
-                            .weight(0.9f)
+                            .weight(1f)
                             .testTag("tools_bento_organize")
                     )
                     ToolsBentoCard(
@@ -148,7 +150,7 @@ fun ToolsHubScreen(
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                         onClick = onOpenCrop,
                         modifier = Modifier
-                            .weight(1.1f)
+                            .weight(1f)
                             .testTag("tools_bento_crop")
                     )
                 }
@@ -167,65 +169,37 @@ fun ToolsHubScreen(
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         onClick = onOpenCombine,
                         modifier = Modifier
-                            .weight(1.05f)
+                            .weight(1f)
                             .testTag("tools_bento_combine")
                     )
                     ToolsBentoCard(
-                        title = stringResource(R.string.action_open_docx),
-                        subtitle = stringResource(R.string.action_open_docx_sub),
-                        icon = Icons.Filled.Article,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        onClick = onOpenDocx,
-                        modifier = Modifier
-                            .weight(0.95f)
-                            .testTag("tools_bento_docx")
-                    )
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ToolsBentoCard(
-                        title = "Compress",
-                        subtitle = "Shrink PDF size",
+                        title = stringResource(R.string.action_compress),
+                        subtitle = stringResource(R.string.action_compress_sub),
                         icon = Icons.Filled.Compress,
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         onClick = onOpenCompress,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("tools_bento_compress")
                     )
-                    ToolsBentoCard(
-                        title = "Sheets",
-                        subtitle = "XLSX, XLS, ODS",
-                        icon = Icons.Filled.GridOn,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        onClick = onOpenSpreadsheet,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tools_bento_sheets")
-                    )
-                    ToolsBentoCard(
-                        title = "Slides",
-                        subtitle = "PPTX decks",
-                        icon = Icons.Filled.Slideshow,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        onClick = onOpenPresentation,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tools_bento_slides")
-                    )
                 }
+            }
+
+            item(key = "tools_about_footer") {
+                LeafpressAboutFooter(
+                    onClick = { showAboutSheet = true },
+                    tag = "tools_about_footer",
+                    modifier = Modifier.padding(top = 8.dp)
+                )
             }
         }
     }
+
+    AboutLeafpressSheet(
+        visible = showAboutSheet,
+        onDismiss = { showAboutSheet = false }
+    )
 }
 
 @Composable
@@ -240,7 +214,7 @@ private fun ToolsBentoCard(
 ) {
     Surface(
         modifier = modifier
-            .height(126.dp)
+            .height(132.dp)
             .clip(MaterialTheme.shapes.large)
             .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.large,

@@ -484,7 +484,7 @@ class DemoDocumentGenerator(private val context: Context) {
 
     /**
      * Generates a valid EPUB 3 archive with embedded editorial PNG cover art, nav.xhtml, toc.ncx,
-     * and 3 chapters so users can immediately experience Folio's Reading Sanctuary and EPUB Reader.
+     * and 3 chapters so users can immediately experience Leafpress's Reading Sanctuary and EPUB Reader.
      */
     internal fun generateSampleEpub(outputFile: File) {
         val containerXml = """

@@ -81,7 +81,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.FolioContainer
+import com.example.data.LeafpressContainer
 import com.example.data.docx.DocxThemeTokens
 import com.example.data.pdf.PdfLinkCache
 import com.example.data.pdf.PdfPageMetadata
@@ -95,7 +95,7 @@ import com.example.ui.components.LinkLauncher
 import com.example.ui.components.ZoomablePdfViewer
 import com.example.ui.presentation.PresentationReaderScreen
 import com.example.ui.spreadsheet.SpreadsheetReaderScreen
-import com.example.ui.theme.FolioTheme
+import com.example.ui.theme.LeafpressTheme
 import com.leafpress.app.engine.WordDocumentConverter
 import com.leafpress.app.engine.WordNativeBridge
 import kotlinx.coroutines.Dispatchers
@@ -116,12 +116,12 @@ import java.io.FileOutputStream
  */
 class QuickPreviewActivity : ComponentActivity() {
 
-    private lateinit var container: FolioContainer
+    private lateinit var container: LeafpressContainer
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        container = FolioContainer(applicationContext)
+        container = LeafpressContainer(applicationContext)
 
         val uri = intent?.data
         if (uri == null) {
@@ -135,7 +135,7 @@ class QuickPreviewActivity : ComponentActivity() {
 
         setContent {
             val themeSettings by container.themePreferencesRepository.settings.collectAsStateWithLifecycle()
-            FolioTheme(themeSettings = themeSettings) {
+            LeafpressTheme(themeSettings = themeSettings) {
                 QuickPreviewScreen(
                     uri = uri,
                     displayName = displayName,
@@ -154,7 +154,7 @@ class QuickPreviewActivity : ComponentActivity() {
                             shareIncomingDocument(uri, mimeType, displayName)
                         }
                     },
-                    onOpenedInFolio = { doc ->
+                    onOpenedInLeafpress = { doc ->
                         val launchIntent = Intent(this@QuickPreviewActivity, MainActivity::class.java).apply {
                             putExtra(MainActivity.EXTRA_OPEN_DOC_URI, doc.uriString)
                             putExtra(MainActivity.EXTRA_OPEN_DOC_NAME, doc.displayName)
@@ -218,17 +218,17 @@ private fun QuickPreviewScreen(
     displayName: String,
     mimeType: String?,
     documentType: DocumentType,
-    container: FolioContainer,
+    container: LeafpressContainer,
     onClose: () -> Unit,
     onShare: (File?) -> Unit,
-    onOpenedInFolio: (com.example.domain.model.RecentDocument) -> Unit
+    onOpenedInLeafpress: (com.example.domain.model.RecentDocument) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var menuExpanded by remember { mutableStateOf(false) }
-    var isImportingToFolio by remember { mutableStateOf(false) }
+    var isImportingToLeafpress by remember { mutableStateOf(false) }
     var isExportingPdf by remember { mutableStateOf(false) }
     var cachedWordPdf by remember { mutableStateOf<File?>(null) }
 
@@ -255,11 +255,11 @@ private fun QuickPreviewScreen(
                             contentDescription = null
                         )
                     },
-                    enabled = !isImportingToFolio,
+                    enabled = !isImportingToLeafpress,
                     modifier = Modifier.testTag("quick_preview_open_in_leafpress"),
                     onClick = {
                         menuExpanded = false
-                        isImportingToFolio = true
+                        isImportingToLeafpress = true
                         scope.launch {
                             try {
                                 val imported = container.documentRepository
@@ -267,9 +267,9 @@ private fun QuickPreviewScreen(
                                         uri = uri,
                                         mimeTypeHint = mimeType
                                     )
-                                onOpenedInFolio(imported)
+                                onOpenedInLeafpress(imported)
                             } catch (e: Exception) {
-                                isImportingToFolio = false
+                                isImportingToLeafpress = false
                                 snackbarHostState.showSnackbar(
                                     "Could not import into Leafpress: ${e.message ?: "Error"}"
                                 )
@@ -372,7 +372,7 @@ private fun QuickPreviewScreen(
                     extraTopBarActions = overflowMenuAction
                 )
             }
-            if (isImportingToFolio) {
+            if (isImportingToLeafpress) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -463,7 +463,7 @@ private fun QuickPreviewScreen(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f)
                     )
                 )
-                if (isImportingToFolio || isExportingPdf) {
+                if (isImportingToLeafpress || isExportingPdf) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -476,7 +476,7 @@ private fun QuickPreviewWordBody(
     uri: Uri,
     displayName: String,
     documentType: DocumentType,
-    container: FolioContainer,
+    container: LeafpressContainer,
     onCachedPdfReady: (File) -> Unit,
     onErrorSnackbar: (String) -> Unit
 ) {
@@ -652,7 +652,7 @@ private fun QuickPreviewWordBody(
 @Composable
 private fun QuickPreviewPdfBody(
     uriString: String,
-    container: FolioContainer
+    container: LeafpressContainer
 ) {
     var pages by remember { mutableStateOf<List<PdfPageMetadata>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
@@ -783,7 +783,7 @@ private fun QuickPreviewRichDocBody(
     uriString: String,
     displayName: String,
     documentType: DocumentType,
-    container: FolioContainer,
+    container: LeafpressContainer,
     extraTopPadding: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val colorScheme = MaterialTheme.colorScheme

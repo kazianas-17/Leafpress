@@ -153,7 +153,7 @@ private val PureBlackColorMatrix = ColorMatrix(
 )
 
 /**
- * Distraction-free PDF Book Reader opened exclusively from Folio's Books tab.
+ * Distraction-free PDF Book Reader opened exclusively from Leafpress's Books tab.
  *
  * Allows reading, 2D aspect-ratio-locked zooming, bookmarking pages, adding passage notes
  * or ink/highlight annotations, and customizing 4 Paper Themes + Brightness via Reading Comfort.

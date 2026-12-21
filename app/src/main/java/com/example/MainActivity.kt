@@ -12,18 +12,18 @@ import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import com.example.data.FolioContainer
+import com.example.data.LeafpressContainer
 import com.example.domain.model.DocumentType
-import com.example.ui.navigation.FolioApp
 import com.example.ui.navigation.IncomingDocumentLaunch
-import com.example.ui.theme.FolioTheme
+import com.example.ui.navigation.LeafpressApp
+import com.example.ui.theme.LeafpressTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var container: FolioContainer
+    private lateinit var container: LeafpressContainer
     private var incomingUri by mutableStateOf<Uri?>(null)
     private var incomingLaunch by mutableStateOf<IncomingDocumentLaunch?>(null)
 
@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        container = FolioContainer(applicationContext)
+        container = LeafpressContainer(applicationContext)
         handleIncomingIntent(intent)
 
         // Hold splash briefly until saved theme and initial library data are ready so the first
@@ -53,8 +53,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeSettings by container.themePreferencesRepository.settings.collectAsStateWithLifecycle()
-            FolioTheme(themeSettings = themeSettings) {
-                FolioApp(
+            LeafpressTheme(themeSettings = themeSettings) {
+                LeafpressApp(
                     container = container,
                     incomingUri = incomingUri,
                     onIncomingUriConsumed = { incomingUri = null },
