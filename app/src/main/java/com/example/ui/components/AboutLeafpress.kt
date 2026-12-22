@@ -57,7 +57,7 @@ fun LeafpressAboutFooter(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = "Leafpress • Made by Anas Ahsan • About",
+            text = "Leafpress • PDF Toolkit-E-book reader-Multi-format document viewer • About",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             textAlign = TextAlign.Center,
@@ -145,7 +145,7 @@ fun AboutLeafpressSheet(
                         color = colorScheme.primary
                     )
                     Text(
-                        text = "Made by Anas Ahsan",
+                        text = "Anas Ahsan",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colorScheme.onSurface
                     )
@@ -165,8 +165,8 @@ fun AboutLeafpressSheet(
                     val formats = listOf(
                         "PDF",
                         "DOC / DOCX / RTF / ODT",
-                        "XLSX / XLS / XLSB / ODS",
-                        "PPTX",
+                        "XLSX / XLS / XLSB / ODS / CSV",
+                        "PPTX / PPT / PPS / PPSX / POT / POTX",
                         "EPUB",
                         "Markdown",
                         "HTML",
