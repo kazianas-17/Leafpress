@@ -12,8 +12,12 @@ enum class DocumentType {
     XLS,
     XLSB,
     ODS,
+    CSV,
+    TSV,
     PPTX,
     PPT,
+    POTX,
+    PPSX,
     EPUB,
     MARKDOWN,
     HTML,
@@ -30,11 +34,15 @@ val DocumentType.isSpreadsheetFamily: Boolean
     get() = this == DocumentType.XLSX ||
         this == DocumentType.XLS ||
         this == DocumentType.XLSB ||
-        this == DocumentType.ODS
+        this == DocumentType.ODS ||
+        this == DocumentType.CSV ||
+        this == DocumentType.TSV
 
 val DocumentType.isPresentationFamily: Boolean
     get() = this == DocumentType.PPTX ||
-        this == DocumentType.PPT
+        this == DocumentType.PPT ||
+        this == DocumentType.POTX ||
+        this == DocumentType.PPSX
 
 enum class RecentFilter(val label: String) {
     ALL("All"),

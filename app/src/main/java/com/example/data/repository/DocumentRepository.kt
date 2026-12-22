@@ -208,8 +208,12 @@ class DocumentRepository(
             mime == "application/vnd.ms-excel.sheet.binary.macroenabled.12" || nameLower.endsWith(".xlsb") -> DocumentType.XLSB
             mime == "application/vnd.ms-excel" || nameLower.endsWith(".xls") -> DocumentType.XLS
             mime == "application/vnd.oasis.opendocument.spreadsheet" || nameLower.endsWith(".ods") -> DocumentType.ODS
+            mime == "text/csv" || mime == "text/comma-separated-values" || mime == "application/csv" || nameLower.endsWith(".csv") -> DocumentType.CSV
+            mime == "text/tab-separated-values" || nameLower.endsWith(".tsv") -> DocumentType.TSV
             mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation" || nameLower.endsWith(".pptx") -> DocumentType.PPTX
-            mime == "application/vnd.ms-powerpoint" || nameLower.endsWith(".ppt") -> DocumentType.PPT
+            mime == "application/vnd.openxmlformats-officedocument.presentationml.template" || nameLower.endsWith(".potx") -> DocumentType.POTX
+            mime == "application/vnd.openxmlformats-officedocument.presentationml.slideshow" || nameLower.endsWith(".ppsx") -> DocumentType.PPSX
+            mime == "application/vnd.ms-powerpoint" || nameLower.endsWith(".ppt") || nameLower.endsWith(".pot") || nameLower.endsWith(".pps") -> DocumentType.PPT
             mime == "application/epub+zip" || nameLower.endsWith(".epub") -> DocumentType.EPUB
             mime == "text/markdown" || mime == "text/x-markdown" || nameLower.endsWith(".md") || nameLower.endsWith(".markdown") -> DocumentType.MARKDOWN
             mime == "text/html" || nameLower.endsWith(".html") || nameLower.endsWith(".htm") -> DocumentType.HTML
@@ -554,8 +558,12 @@ class DocumentRepository(
             DocumentType.XLS -> ".xls"
             DocumentType.XLSB -> ".xlsb"
             DocumentType.ODS -> ".ods"
+            DocumentType.CSV -> ".csv"
+            DocumentType.TSV -> ".tsv"
             DocumentType.PPTX -> ".pptx"
             DocumentType.PPT -> ".ppt"
+            DocumentType.POTX -> ".potx"
+            DocumentType.PPSX -> ".ppsx"
             DocumentType.EPUB -> ".epub"
             DocumentType.MARKDOWN -> ".md"
             DocumentType.HTML -> ".html"

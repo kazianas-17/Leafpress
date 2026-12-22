@@ -1,18 +1,16 @@
 package com.example.ui.spreadsheet
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -26,9 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,8 +34,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.TableChart
@@ -60,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -67,36 +66,35 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.DocumentType
 import com.example.ui.components.DocumentTopBar
 import com.example.ui.components.ExternalLinkConfirmSheet
 import com.example.ui.components.LinkLauncher
-import com.leafpress.app.engine.SpreadsheetNativeBridge
-import com.leafpress.app.engine.SpreadsheetSheet
+import com.leafpress.app.engine.GridNativeBridge
+import com.leafpress.app.engine.GridSheetModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
+import kotlin.math.max
 
-private data class SheetCellCoord(val row: Int, val col: Int)
+internal data class SheetCellCoord(val row: Int, val col: Int)
 
 @Composable
 fun SpreadsheetReaderScreen(
@@ -107,118 +105,186 @@ fun SpreadsheetReaderScreen(
     extraTopBarActions: @Composable RowScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val colorScheme = MaterialTheme.colorScheme
+    val appLooksDark = colorScheme.surface.luminance() < 0.4f || isSystemInDarkTheme()
+
+    val sessionId = remember(uriString) { UUID.randomUUID().toString() }
+    val imageCacheDir = remember(sessionId) { File(context.cacheDir, "grid_images/$sessionId") }
 
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var sheets by remember { mutableStateOf<List<SpreadsheetSheet>>(emptyList()) }
+    var rawSheets by remember { mutableStateOf<List<GridSheetModel>>(emptyList()) }
+    var preparedSheets by remember { mutableStateOf<List<PreparedGridSheet>>(emptyList()) }
     var activeSheetIndex by remember { mutableIntStateOf(0) }
     var reloadKey by remember { mutableIntStateOf(0) }
 
     var selectedCell by remember { mutableStateOf<SheetCellCoord?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
+    var scrollXPt by remember { mutableFloatStateOf(0f) }
+    var scrollYPt by remember { mutableFloatStateOf(0f) }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var currentPtToPx by remember { mutableFloatStateOf(1f) }
+
+    var adaptiveDark by rememberSaveable { mutableStateOf(appLooksDark) }
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var activeMatchIndex by remember { mutableIntStateOf(0) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
-    val horizontalScrollState = rememberScrollState()
-    val verticalListState = rememberLazyListState()
+    var imageCache by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+
+    // Clean up extracted workbook images on leave
+    DisposableEffect(imageCacheDir) {
+        onDispose {
+            imageCache.values.forEach { bmp ->
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
+            }
+            imageCache = emptyMap()
+            runCatching { imageCacheDir.deleteRecursively() }
+        }
+    }
 
     BackHandler(enabled = true) { onBack() }
 
     LaunchedEffect(uriString, reloadKey) {
         isLoading = true
         errorMessage = null
-        val result = loadSpreadsheetFromUri(context, uriString, displayName, documentType)
+        imageCache.values.forEach { bmp ->
+            if (!bmp.isRecycled) runCatching { bmp.recycle() }
+        }
+        imageCache = emptyMap()
+
+        val result = loadWorkbookFromUri(
+            context = context,
+            uriString = uriString,
+            displayName = displayName,
+            documentType = documentType,
+            imageCacheDir = imageCacheDir
+        )
         result.fold(
-            onSuccess = { loadedSheets ->
-                sheets = loadedSheets
+            onSuccess = { (loaded, prepared) ->
+                rawSheets = loaded
+                preparedSheets = prepared
                 activeSheetIndex = 0
-                selectedCell = if (loadedSheets.firstOrNull()?.rows?.isNotEmpty() == true) {
-                    SheetCellCoord(0, 0)
+                scrollXPt = 0f
+                scrollYPt = 0f
+                val firstSheet = prepared.firstOrNull()
+                selectedCell = if (firstSheet != null && firstSheet.rowCount > 0 && firstSheet.colCount > 0) {
+                    val (ar, ac) = firstSheet.resolveAnchor(0, 0)
+                    SheetCellCoord(ar, ac)
                 } else {
                     null
                 }
             },
             onFailure = { err ->
                 errorMessage = err.message ?: "Unable to read spreadsheet."
-                sheets = emptyList()
+                rawSheets = emptyList()
+                preparedSheets = emptyList()
             }
         )
         isLoading = false
     }
 
-    val currentSheet = sheets.getOrNull(activeSheetIndex)
+    val currentSheet = preparedSheets.getOrNull(activeSheetIndex)
 
-    val columnCount by remember(currentSheet) {
-        derivedStateOf {
-            val s = currentSheet ?: return@derivedStateOf 0
-            maxOf(s.colCount, s.rows.maxOfOrNull { it.size } ?: 0)
-        }
-    }
-
-    val columnWidthsDp = remember(currentSheet, columnCount) {
-        if (currentSheet == null || columnCount <= 0) {
-            emptyList()
-        } else {
-            val sampleRows = currentSheet.rows.take(120)
-            List(columnCount) { col ->
-                val headerLen = excelColumnLabel(col).length
-                var maxLen = headerLen
-                for (row in sampleRows) {
-                    val cellLen = row.getOrNull(col)?.length ?: 0
-                    if (cellLen > maxLen) maxLen = cellLen
+    // Decode embedded images for the active worksheet off the main thread
+    LaunchedEffect(currentSheet) {
+        val sheet = currentSheet ?: return@LaunchedEffect
+        val missingPaths = sheet.model.images
+            .map { it.imagePath }
+            .distinct()
+            .filter { it !in imageCache }
+        if (missingPaths.isNotEmpty()) {
+            val decoded = withContext(Dispatchers.IO) {
+                buildMap<String, Bitmap> {
+                    for (path in missingPaths) {
+                        val bmp = decodeSampledImageSafe(path)
+                        if (bmp != null) put(path, bmp)
+                    }
                 }
-                (maxLen * 8.2f + 28f).coerceIn(84f, 240f).dp
+            }
+            if (decoded.isNotEmpty()) {
+                imageCache = imageCache + decoded
             }
         }
     }
 
     val searchMatches by remember(currentSheet, searchQuery) {
         derivedStateOf {
+            val sheet = currentSheet ?: return@derivedStateOf emptyList()
             val q = searchQuery.trim()
-            if (currentSheet == null || q.isEmpty()) return@derivedStateOf emptyList()
-            val matches = mutableListOf<SheetCellCoord>()
-            currentSheet.rows.forEachIndexed { r, row ->
-                row.forEachIndexed { c, cell ->
-                    if (cell.contains(q, ignoreCase = true)) {
-                        matches.add(SheetCellCoord(r, c))
-                    }
-                }
-            }
-            matches
+            if (q.isEmpty()) return@derivedStateOf emptyList()
+            sheet.searchOrderCells
+                .filter { it.text.contains(q, ignoreCase = true) }
+                .map { SheetCellCoord(it.row, it.col) }
         }
     }
+    val searchMatchesSet = remember(searchMatches) { searchMatches.toHashSet() }
+    val activeSearchMatch = searchMatches.getOrNull(activeMatchIndex)
 
     LaunchedEffect(searchMatches, activeSheetIndex) {
         activeMatchIndex = 0
     }
 
+    fun scrollCellIntoView(sheet: PreparedGridSheet, row: Int, col: Int) {
+        val r = row.coerceIn(0, (sheet.rowCount - 1).coerceAtLeast(0))
+        val c = col.coerceIn(0, (sheet.colCount - 1).coerceAtLeast(0))
+        if (sheet.rowCount == 0 || sheet.colCount == 0) return
+
+        val availWPt = if (viewportWidthPx > 0f && currentPtToPx > 0f) viewportWidthPx / currentPtToPx else 320f
+        val availHPt = if (viewportHeightPx > 0f && currentPtToPx > 0f) viewportHeightPx / currentPtToPx else 420f
+        val maxScrollX = max(0f, sheet.totalWidthPt - availWPt)
+        val maxScrollY = max(0f, sheet.totalHeightPt - availHPt)
+
+        val cellLeftPt = sheet.colLeft[c]
+        val cellTopPt = sheet.rowTop[r]
+        val targetX = (cellLeftPt - sheet.freezeWidthPt - 24f).coerceIn(0f, maxScrollX)
+        val targetY = (cellTopPt - sheet.freezeHeightPt - 24f).coerceIn(0f, maxScrollY)
+        if (c >= sheet.model.freezeCols) scrollXPt = targetX
+        if (r >= sheet.model.freezeRows) scrollYPt = targetY
+    }
+
     fun jumpToMatch(index: Int) {
+        val sheet = currentSheet ?: return
         if (searchMatches.isEmpty()) return
         val wrapped = ((index % searchMatches.size) + searchMatches.size) % searchMatches.size
         activeMatchIndex = wrapped
         val target = searchMatches[wrapped]
-        selectedCell = target
-        scope.launch {
-            verticalListState.animateScrollToItem(target.row.coerceAtLeast(0))
+        val (ar, ac) = sheet.resolveAnchor(target.row, target.col)
+        selectedCell = SheetCellCoord(ar, ac)
+        scrollCellIntoView(sheet, ar, ac)
+    }
+
+    fun handleInternalJump(jump: InternalCellJump) {
+        val targetSheet = preparedSheets.getOrNull(jump.sheetIndex) ?: return
+        activeSheetIndex = jump.sheetIndex
+        val (ar, ac) = targetSheet.resolveAnchor(jump.row, jump.col)
+        selectedCell = SheetCellCoord(ar, ac)
+        scrollCellIntoView(targetSheet, ar, ac)
+    }
+
+    val selectedCellData = remember(currentSheet, selectedCell) {
+        val coord = selectedCell ?: return@remember null
+        currentSheet?.cellAt(coord.row, coord.col)
+    }
+    val selectedCellText = selectedCellData?.text.orEmpty()
+    val selectedInternalJump = remember(selectedCellData, activeSheetIndex, rawSheets) {
+        val link = selectedCellData?.hyperlink ?: return@remember null
+        if (selectedCellData.hyperlinkExternal) null
+        else parseInternalCellJump(link, activeSheetIndex, rawSheets)
+    }
+    val selectedExternalUrl = remember(selectedCellData, selectedCellText) {
+        when {
+            selectedCellData?.hyperlink != null && selectedCellData.hyperlinkExternal -> {
+                LinkLauncher.normalizeUrl(selectedCellData.hyperlink).takeIf { LinkLauncher.isSafeExternalUrl(it) }
+            }
+            selectedCellData?.hyperlink != null && LinkLauncher.isSafeExternalUrl(selectedCellData.hyperlink) -> {
+                LinkLauncher.normalizeUrl(selectedCellData.hyperlink)
+            }
+            else -> LinkLauncher.extractFirstUrl(selectedCellText)
         }
     }
-
-    val selectedCellText = remember(currentSheet, selectedCell) {
-        val coord = selectedCell ?: return@remember ""
-        currentSheet?.rows?.getOrNull(coord.row)?.getOrNull(coord.col).orEmpty()
-    }
-    val selectedCellUrl = remember(selectedCellText) {
-        LinkLauncher.extractFirstUrl(selectedCellText)
-    }
-
-    val colorScheme = MaterialTheme.colorScheme
-    val rowNumberWidth = (48f * zoomScale).coerceIn(40f, 72f).dp
-    val cellHeight = (38f * zoomScale).coerceIn(28f, 62f).dp
-    val headerHeight = (34f * zoomScale).coerceIn(28f, 52f).dp
-    val fontSizeSp = (13f * zoomScale).coerceIn(10f, 20f).sp
 
     Scaffold(
         topBar = {
@@ -234,6 +300,15 @@ fun SpreadsheetReaderScreen(
                     actions = {
                         if (!isLoading && currentSheet != null) {
                             IconButton(
+                                onClick = { adaptiveDark = !adaptiveDark },
+                                modifier = Modifier.testTag("sheet_theme_mode_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (adaptiveDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                    contentDescription = if (adaptiveDark) "Switch to Original Paper mode" else "Switch to Adaptive Dark mode"
+                                )
+                            }
+                            IconButton(
                                 onClick = {
                                     isSearchOpen = !isSearchOpen
                                     if (!isSearchOpen) searchQuery = ""
@@ -246,8 +321,8 @@ fun SpreadsheetReaderScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { zoomScale = (zoomScale - 0.15f).coerceAtLeast(0.7f) },
-                                enabled = zoomScale > 0.71f,
+                                onClick = { zoomScale = (zoomScale - 0.2f).coerceAtLeast(0.5f) },
+                                enabled = zoomScale > 0.51f,
                                 modifier = Modifier.testTag("sheet_zoom_out")
                             ) {
                                 Icon(
@@ -256,8 +331,8 @@ fun SpreadsheetReaderScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { zoomScale = (zoomScale + 0.15f).coerceAtMost(1.8f) },
-                                enabled = zoomScale < 1.79f,
+                                onClick = { zoomScale = (zoomScale + 0.2f).coerceAtMost(3.0f) },
+                                enabled = zoomScale < 2.99f,
                                 modifier = Modifier.testTag("sheet_zoom_in")
                             ) {
                                 Icon(
@@ -314,7 +389,7 @@ fun SpreadsheetReaderScreen(
             }
         },
         bottomBar = {
-            if (!isLoading && sheets.isNotEmpty()) {
+            if (!isLoading && preparedSheets.isNotEmpty()) {
                 Surface(
                     color = colorScheme.surfaceContainerLow,
                     tonalElevation = 2.dp,
@@ -325,23 +400,27 @@ fun SpreadsheetReaderScreen(
                     Column {
                         HorizontalDivider(color = colorScheme.outlineVariant)
                         ScrollableTabRow(
-                            selectedTabIndex = activeSheetIndex.coerceIn(0, sheets.lastIndex),
+                            selectedTabIndex = activeSheetIndex.coerceIn(0, preparedSheets.lastIndex),
                             edgePadding = 12.dp,
                             containerColor = colorScheme.surfaceContainerLow,
                             contentColor = colorScheme.primary,
                             modifier = Modifier.testTag("sheet_tabs_row")
                         ) {
-                            sheets.forEachIndexed { idx, sheet ->
+                            preparedSheets.forEachIndexed { idx, sheet ->
                                 Tab(
                                     selected = idx == activeSheetIndex,
                                     onClick = {
                                         activeSheetIndex = idx
-                                        selectedCell = if (sheet.rows.isNotEmpty()) SheetCellCoord(0, 0) else null
-                                        scope.launch { verticalListState.scrollToItem(0) }
+                                        scrollXPt = 0f
+                                        scrollYPt = 0f
+                                        selectedCell = if (sheet.rowCount > 0 && sheet.colCount > 0) {
+                                            val (ar, ac) = sheet.resolveAnchor(0, 0)
+                                            SheetCellCoord(ar, ac)
+                                        } else null
                                     },
                                     text = {
                                         Text(
-                                            text = sheet.name,
+                                            text = sheet.model.name,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -430,7 +509,7 @@ fun SpreadsheetReaderScreen(
                     }
                 }
 
-                currentSheet == null || (currentSheet.rows.isEmpty() && columnCount == 0) -> {
+                currentSheet == null || (currentSheet.rowCount == 0 && currentSheet.colCount == 0) -> {
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -454,7 +533,7 @@ fun SpreadsheetReaderScreen(
 
                 else -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Formula / selected cell preview bar
+                        // View-only Cell Inspection Bar
                         Surface(
                             color = colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()
@@ -468,7 +547,7 @@ fun SpreadsheetReaderScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     val cellRefLabel = selectedCell?.let {
-                                        "${excelColumnLabel(it.col)}${it.row + 1}"
+                                        currentSheet.cellRangeLabel(it.row, it.col)
                                     } ?: "—"
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
@@ -486,22 +565,39 @@ fun SpreadsheetReaderScreen(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
-                                    Text(
-                                        text = selectedCellText.ifEmpty { "Select a cell to inspect" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (selectedCellText.isEmpty()) {
-                                            colorScheme.onSurfaceVariant
-                                        } else {
-                                            colorScheme.onSurface
-                                        },
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (selectedCellUrl != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        Text(
+                                            text = selectedCellText.replace('\n', ' ').ifEmpty { "Select a cell to inspect" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (selectedCellText.isEmpty()) {
+                                                colorScheme.onSurfaceVariant
+                                            } else {
+                                                colorScheme.onSurface
+                                            },
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (selectedInternalJump != null) {
                                         AssistChip(
-                                            onClick = { pendingExternalUrl = selectedCellUrl },
-                                            label = { Text("Open") },
+                                            onClick = { handleInternalJump(selectedInternalJump) },
+                                            label = { Text("Go") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Link,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("sheet_jump_link_chip")
+                                        )
+                                    } else if (selectedExternalUrl != null) {
+                                        AssistChip(
+                                            onClick = { pendingExternalUrl = selectedExternalUrl },
+                                            label = { Text("Open Link") },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -535,7 +631,7 @@ fun SpreadsheetReaderScreen(
                             }
                         }
 
-                        if (currentSheet.truncated) {
+                        if (currentSheet.model.truncated) {
                             Surface(
                                 color = colorScheme.secondaryContainer.copy(alpha = 0.7f),
                                 modifier = Modifier.fillMaxWidth()
@@ -552,7 +648,7 @@ fun SpreadsheetReaderScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Showing first 5,000 rows for fast mobile performance.",
+                                        text = "Showing ${currentSheet.rowCount} of ${currentSheet.model.totalRows} rows for fast mobile performance.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colorScheme.onSecondaryContainer
                                     )
@@ -560,162 +656,47 @@ fun SpreadsheetReaderScreen(
                             }
                         }
 
-                        val matchSet = remember(searchMatches) { searchMatches.toHashSet() }
-                        val activeMatch = searchMatches.getOrNull(activeMatchIndex)
-                        val gridBorderColor = colorScheme.outlineVariant.copy(alpha = 0.65f)
-
-                        // Sticky Column Header Row
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            Box(
-                                modifier = Modifier
-                                    .width(rowNumberWidth)
-                                    .height(headerHeight)
-                                    .background(colorScheme.surfaceContainerHigh)
-                                    .border(BorderStroke(0.5.dp, gridBorderColor)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "#",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(horizontalScrollState)
-                            ) {
-                                for (col in 0 until columnCount) {
-                                    val w = (columnWidthsDp.getOrElse(col) { 100.dp } * zoomScale)
-                                    Box(
-                                        modifier = Modifier
-                                            .width(w)
-                                            .height(headerHeight)
-                                            .background(colorScheme.surfaceContainerHigh)
-                                            .border(BorderStroke(0.5.dp, gridBorderColor)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = excelColumnLabel(col),
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = fontSizeSp
-                                            ),
-                                            color = if (selectedCell?.col == col) {
-                                                colorScheme.primary
-                                            } else {
-                                                colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Grid Rows (synchronized horizontal scroll + sticky row numbers)
-                        LazyColumn(
-                            state = verticalListState,
-                            contentPadding = PaddingValues(bottom = 16.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("sheet_grid_list")
-                        ) {
-                            itemsIndexed(
-                                items = currentSheet.rows,
-                                key = { rowIdx, _ -> "${activeSheetIndex}_$rowIdx" }
-                            ) { rowIdx, rowData ->
-                                val isStripe = rowIdx % 2 == 1
-                                val rowBg = if (isStripe) {
-                                    colorScheme.surfaceContainerLowest
-                                } else {
-                                    colorScheme.surface
-                                }
-                                Row(modifier = Modifier.fillMaxWidth()) {
-                                    // Sticky row index cell
-                                    Box(
-                                        modifier = Modifier
-                                            .width(rowNumberWidth)
-                                            .height(cellHeight)
-                                            .background(colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-                                            .border(BorderStroke(0.5.dp, gridBorderColor)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = (rowIdx + 1).toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = (fontSizeSp.value * 0.85f).sp
-                                            ),
-                                            color = if (selectedCell?.row == rowIdx) {
-                                                colorScheme.primary
-                                            } else {
-                                                colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1
-                                        )
-                                    }
-
-                                    // Horizontally scrollable cells sharing horizontalScrollState
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .horizontalScroll(horizontalScrollState)
-                                    ) {
-                                        for (col in 0 until columnCount) {
-                                            val coord = SheetCellCoord(rowIdx, col)
-                                            val value = rowData.getOrNull(col).orEmpty()
-                                            val isSelected = selectedCell == coord
-                                            val isActiveMatch = activeMatch == coord
-                                            val isMatch = coord in matchSet
-                                            val cellHasLink = remember(value) {
-                                                value.contains("http://", true) ||
-                                                    value.contains("https://", true) ||
-                                                    value.contains("mailto:", true) ||
-                                                    value.contains("tel:", true)
-                                            }
-                                            val cellWidth: Dp = (columnWidthsDp.getOrElse(col) { 100.dp } * zoomScale)
-                                            val bg = when {
-                                                isActiveMatch -> colorScheme.tertiaryContainer
-                                                isMatch -> colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-                                                isSelected -> colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                                else -> rowBg
-                                            }
-                                            val borderColor = if (isSelected) colorScheme.primary else gridBorderColor
-                                            val borderWidth = if (isSelected) 1.5.dp else 0.5.dp
-
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(cellWidth)
-                                                    .height(cellHeight)
-                                                    .background(bg)
-                                                    .border(BorderStroke(borderWidth, borderColor))
-                                                    .clickable {
-                                                        selectedCell = coord
-                                                    }
-                                                    .padding(horizontal = 8.dp),
-                                                contentAlignment = Alignment.CenterStart
-                                            ) {
-                                                Text(
-                                                    text = value,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                                        fontSize = fontSizeSp,
-                                                        fontWeight = if (rowIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                                        textDecoration = if (cellHasLink) TextDecoration.Underline else TextDecoration.None
-                                                    ),
-                                                    color = if (cellHasLink) {
-                                                        colorScheme.primary
-                                                    } else {
-                                                        colorScheme.onSurface
-                                                    },
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                        SpreadsheetCanvasView(
+                            sheet = currentSheet,
+                            scrollXPt = scrollXPt,
+                            scrollYPt = scrollYPt,
+                            zoomScale = zoomScale,
+                            adaptiveDark = adaptiveDark,
+                            selectedCell = selectedCell,
+                            searchMatchesSet = searchMatchesSet,
+                            activeSearchMatch = activeSearchMatch,
+                            imageCache = imageCache,
+                            onScrollAndZoomChange = { newX, newY, newZoom ->
+                                scrollXPt = newX
+                                scrollYPt = newY
+                                zoomScale = newZoom
+                            },
+                            onViewportSizeChanged = { w, h, ptToPx ->
+                                if (viewportWidthPx != w) viewportWidthPx = w
+                                if (viewportHeightPx != h) viewportHeightPx = h
+                                if (currentPtToPx != ptToPx) currentPtToPx = ptToPx
+                            },
+                            onCellTap = { row, col ->
+                                val clicked = SheetCellCoord(row, col)
+                                val alreadySelected = selectedCell == clicked
+                                selectedCell = clicked
+                                val cell = currentSheet.cellAt(row, col)
+                                val link = cell?.hyperlink
+                                if (link != null && alreadySelected) {
+                                    if (cell.hyperlinkExternal || LinkLauncher.isSafeExternalUrl(link)) {
+                                        val normalized = LinkLauncher.normalizeUrl(link)
+                                        if (LinkLauncher.isSafeExternalUrl(normalized)) {
+                                            pendingExternalUrl = normalized
+                                        }
+                                    } else {
+                                        parseInternalCellJump(link, activeSheetIndex, rawSheets)?.let { jump ->
+                                            handleInternalJump(jump)
                                         }
                                     }
                                 }
-                            }
-                        }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -738,13 +719,14 @@ internal fun excelColumnLabel(index: Int): String {
     return sb.reverse().toString()
 }
 
-private suspend fun loadSpreadsheetFromUri(
+private suspend fun loadWorkbookFromUri(
     context: Context,
     uriString: String,
     displayName: String,
-    documentType: DocumentType
-): Result<List<SpreadsheetSheet>> = withContext(Dispatchers.IO) {
-    if (!SpreadsheetNativeBridge.isAvailable) {
+    documentType: DocumentType,
+    imageCacheDir: File
+): Result<Pair<List<GridSheetModel>, List<PreparedGridSheet>>> = withContext(Dispatchers.IO) {
+    if (!GridNativeBridge.isAvailable) {
         return@withContext Result.failure(
             IllegalStateException("Native spreadsheet engine is not bundled in this build.")
         )
@@ -752,15 +734,17 @@ private suspend fun loadSpreadsheetFromUri(
 
     val ext = displayName.substringAfterLast('.', missingDelimiterValue = "")
         .lowercase(Locale.US)
-        .takeIf { it in setOf("xlsx", "xls", "xlsb", "ods") }
+        .takeIf { it in setOf("xlsx", "xls", "xlsb", "ods", "csv", "tsv") }
         ?: when (documentType) {
             DocumentType.XLS -> "xls"
             DocumentType.XLSB -> "xlsb"
             DocumentType.ODS -> "ods"
+            DocumentType.CSV -> "csv"
+            DocumentType.TSV -> "tsv"
             else -> "xlsx"
         }
 
-    val tempDir = File(context.cacheDir, "sheet_tmp").apply { mkdirs() }
+    val tempDir = File(context.cacheDir, "grid_tmp").apply { mkdirs() }
     val tempFile = File(tempDir, "sheet_${System.nanoTime()}.$ext")
     try {
         val uri = Uri.parse(uriString)
@@ -780,7 +764,14 @@ private suspend fun loadSpreadsheetFromUri(
         if (!copied || tempFile.length() == 0L) {
             return@withContext Result.failure(IllegalArgumentException("Could not read spreadsheet file."))
         }
-        SpreadsheetNativeBridge.readSpreadsheet(tempFile)
+        val readRes = GridNativeBridge.readWorkbook(
+            inputFile = tempFile,
+            imageCacheDir = imageCacheDir
+        )
+        readRes.map { raw ->
+            val prepared = raw.map { prepareGridSheet(it) }
+            raw to prepared
+        }
     } catch (e: Exception) {
         Result.failure(e)
     } finally {

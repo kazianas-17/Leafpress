@@ -101,9 +101,10 @@ class UniversalDocumentHtmlConverter(
             }
             DocumentType.DOC, DocumentType.RTF, DocumentType.ODT ->
                 throw UnsupportedOperationException("${type.name} files require the native WordCraft engine.")
-            DocumentType.XLSX, DocumentType.XLS, DocumentType.XLSB, DocumentType.ODS ->
+            DocumentType.XLSX, DocumentType.XLS, DocumentType.XLSB, DocumentType.ODS,
+            DocumentType.CSV, DocumentType.TSV ->
                 throw UnsupportedOperationException("${type.name} spreadsheets use SpreadsheetReaderScreen.")
-            DocumentType.PPTX, DocumentType.PPT ->
+            DocumentType.PPTX, DocumentType.PPT, DocumentType.POTX, DocumentType.PPSX ->
                 throw UnsupportedOperationException("${type.name} presentations use PresentationReaderScreen.")
             DocumentType.PDF -> throw IllegalArgumentException("PDF files should use PdfRenderEngine.")
         }

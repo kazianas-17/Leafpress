@@ -219,12 +219,18 @@ private val SPREADSHEET_MIME_TYPES = arrayOf(
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-excel",
     "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
-    "application/vnd.oasis.opendocument.spreadsheet"
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "text/csv",
+    "text/comma-separated-values",
+    "application/csv",
+    "text/tab-separated-values"
 )
 
 private val PRESENTATION_MIME_TYPES = arrayOf(
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.ms-powerpoint"
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.template",
+    "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
 )
 
 @Composable
@@ -306,7 +312,9 @@ fun LeafpressApp(
             DocumentType.XLSX,
             DocumentType.XLS,
             DocumentType.XLSB,
-            DocumentType.ODS -> navController.navigate(
+            DocumentType.ODS,
+            DocumentType.CSV,
+            DocumentType.TSV -> navController.navigate(
                 SpreadsheetReaderRoute(
                     uriString = doc.uriString,
                     displayName = doc.displayName,
@@ -314,7 +322,9 @@ fun LeafpressApp(
                 )
             )
             DocumentType.PPTX,
-            DocumentType.PPT -> navController.navigate(
+            DocumentType.PPT,
+            DocumentType.POTX,
+            DocumentType.PPSX -> navController.navigate(
                 PresentationReaderRoute(
                     uriString = doc.uriString,
                     displayName = doc.displayName,
@@ -461,7 +471,9 @@ fun LeafpressApp(
             DocumentType.XLSX,
             DocumentType.XLS,
             DocumentType.XLSB,
-            DocumentType.ODS -> navController.navigate(
+            DocumentType.ODS,
+            DocumentType.CSV,
+            DocumentType.TSV -> navController.navigate(
                 SpreadsheetReaderRoute(
                     uriString = launch.uriString,
                     displayName = launch.displayName,
@@ -469,7 +481,9 @@ fun LeafpressApp(
                 )
             )
             DocumentType.PPTX,
-            DocumentType.PPT -> navController.navigate(
+            DocumentType.PPT,
+            DocumentType.POTX,
+            DocumentType.PPSX -> navController.navigate(
                 PresentationReaderRoute(
                     uriString = launch.uriString,
                     displayName = launch.displayName,

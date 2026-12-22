@@ -67,6 +67,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -112,6 +113,8 @@ import com.example.data.pptx.PptxSlideParser
 import com.example.domain.model.DocumentType
 import com.example.ui.components.DocumentTopBar
 import com.example.ui.components.ExternalLinkConfirmSheet
+import com.leafpress.app.engine.DeckLinkTarget
+import com.leafpress.app.engine.DeckNativeBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -135,8 +138,12 @@ fun PresentationReaderScreen(
     val listState = rememberLazyListState()
 
     val usesPreRendered = preRenderedSlides != null
-    var isLoading by remember { mutableStateOf(!usesPreRendered && documentType == DocumentType.PPTX) }
+    val useNativeEngine = !usesPreRendered && DeckNativeBridge.isAvailable
+    val isLegacyPptWithoutNative = !usesPreRendered && !useNativeEngine && documentType == DocumentType.PPT
+
+    var isLoading by remember { mutableStateOf(!usesPreRendered && !isLegacyPptWithoutNative) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var deckController by remember { mutableStateOf<DeckRenderController?>(null) }
     var presentation by remember { mutableStateOf<PptxPresentation?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -145,45 +152,112 @@ fun PresentationReaderScreen(
     var presentationStartIndex by rememberSaveable { mutableIntStateOf(0) }
     var isExportingPdf by remember { mutableStateOf(false) }
 
-    LaunchedEffect(uriString, documentType, reloadKey, usesPreRendered) {
-        if (usesPreRendered || documentType != DocumentType.PPTX) {
+    // Ensure native deck handle and temp file are always released on exit or reload
+    DisposableEffect(deckController) {
+        val active = deckController
+        onDispose {
+            active?.release()
+        }
+    }
+
+    LaunchedEffect(uriString, displayName, documentType, reloadKey, usesPreRendered, useNativeEngine) {
+        if (usesPreRendered || isLegacyPptWithoutNative) {
             isLoading = false
             return@LaunchedEffect
         }
         isLoading = true
         errorMessage = null
-        val res = loadPptxFromUri(context, uriString)
-        res.fold(
-            onSuccess = { presentation = it },
-            onFailure = { err ->
-                errorMessage = err.message ?: "Unable to open PowerPoint presentation."
-                presentation = null
+        deckController = null
+        presentation = null
+
+        if (useNativeEngine) {
+            val openRes = withContext(Dispatchers.IO) {
+                val tempFile = copyPresentationUriToTempFile(context, uriString, displayName, documentType)
+                    .getOrElse { return@withContext Result.failure<DeckRenderController>(it) }
+                val fontDir = ensureSharedWordFontsDir(context)
+                val metaRes = DeckNativeBridge.openDeck(tempFile, fontDir)
+                metaRes.fold(
+                    onSuccess = { meta ->
+                        Result.success(
+                            DeckRenderController(
+                                context = context.applicationContext,
+                                inputFile = tempFile,
+                                fontDir = fontDir,
+                                uriString = uriString,
+                                metadata = meta
+                            )
+                        )
+                    },
+                    onFailure = { err ->
+                        runCatching { tempFile.delete() }
+                        Result.failure(err)
+                    }
+                )
             }
-        )
+            openRes.fold(
+                onSuccess = { deckController = it },
+                onFailure = { err ->
+                    errorMessage = err.message ?: "Unable to open presentation."
+                }
+            )
+        } else {
+            val res = loadPptxFromUri(context, uriString, displayName, documentType)
+            res.fold(
+                onSuccess = { presentation = it },
+                onFailure = { err ->
+                    errorMessage = err.message ?: "Unable to open PowerPoint presentation."
+                }
+            )
+        }
         isLoading = false
     }
 
-    val slideItems: List<SlideDisplayItem> = remember(preRenderedSlides, presentation) {
+    val fallbackItems: List<SlideDisplayItem> = remember(preRenderedSlides, presentation) {
         preRenderedSlides ?: presentation?.slides?.map { SlideDisplayItem.ParsedSlide(it) }.orEmpty()
     }
-    val deckAspectRatio = if (usesPreRendered) preRenderedAspectRatio else (presentation?.aspectRatio ?: (16f / 9f))
-    val slideCount = slideItems.size
+
+    val activeController = deckController
+    val slideCount = activeController?.metadata?.slideCount ?: fallbackItems.size
+    val deckAspectRatio = when {
+        activeController != null -> {
+            (activeController.metadata.widthPt / activeController.metadata.heightPt)
+                .takeIf { it.isFinite() && it > 0.2f && it < 5f } ?: (16f / 9f)
+        }
+        usesPreRendered -> preRenderedAspectRatio
+        else -> presentation?.aspectRatio ?: (16f / 9f)
+    }
+
     val currentSlideIndex by remember {
         derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (slideCount - 1).coerceAtLeast(0)) }
+    }
+
+    // Prefetch adjacent slides (current - 1, current + 1) when scrolling native decks
+    LaunchedEffect(activeController, currentSlideIndex, isPresenting) {
+        val dc = activeController ?: return@LaunchedEffect
+        if (isPresenting) return@LaunchedEffect
+        listOf(currentSlideIndex, currentSlideIndex + 1, currentSlideIndex - 1)
+            .filter { it in 0 until slideCount }
+            .forEach { idx ->
+                launch { dc.getOrRenderSlide(idx, DECK_CARD_RENDER_WIDTH_PX) }
+            }
     }
 
     val createPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { targetUri ->
-        if (targetUri == null || slideItems.isEmpty()) return@rememberLauncherForActivityResult
+        if (targetUri == null || slideCount <= 0) return@rememberLauncherForActivityResult
         scope.launch {
             isExportingPdf = true
-            val result = exportSlidesToPdfUri(
-                context = context,
-                outputUri = targetUri,
-                aspectRatio = deckAspectRatio,
-                slides = slideItems
-            )
+            val result = if (activeController != null) {
+                activeController.exportToPdf(context, targetUri, DECK_CARD_RENDER_WIDTH_PX)
+            } else {
+                exportSlidesToPdfUri(
+                    context = context,
+                    outputUri = targetUri,
+                    aspectRatio = deckAspectRatio,
+                    slides = fallbackItems
+                )
+            }
             isExportingPdf = false
             result.fold(
                 onSuccess = { count ->
@@ -202,27 +276,32 @@ fun PresentationReaderScreen(
         }
     }
 
-    val handleLink: (PptxLinkTarget, Int) -> Unit = { target, fromSlideIdx ->
+    val jumpToSlideWithUndo: (Int, Int) -> Unit = { targetIdx, fromSlideIdx ->
+        val dest = targetIdx.coerceIn(0, (slideCount - 1).coerceAtLeast(0))
+        scope.launch {
+            listState.animateScrollToItem(dest)
+            val res = snackbarHostState.showSnackbar(
+                message = "Jumped to slide ${dest + 1}",
+                actionLabel = "Back",
+                duration = SnackbarDuration.Short
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                listState.animateScrollToItem(fromSlideIdx.coerceIn(0, (slideCount - 1).coerceAtLeast(0)))
+            }
+        }
+    }
+
+    val handlePptxLink: (PptxLinkTarget, Int) -> Unit = { target, fromSlideIdx ->
         when (target) {
             is PptxLinkTarget.External -> pendingExternalUrl = target.url
-            is PptxLinkTarget.Slide -> {
-                val dest = target.slideIndex.coerceIn(0, (slideCount - 1).coerceAtLeast(0))
-                if (isPresenting) {
-                    presentationStartIndex = dest
-                } else {
-                    scope.launch {
-                        listState.animateScrollToItem(dest)
-                        val res = snackbarHostState.showSnackbar(
-                            message = "Jumped to slide ${dest + 1}",
-                            actionLabel = "Back",
-                            duration = SnackbarDuration.Short
-                        )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            listState.animateScrollToItem(fromSlideIdx.coerceIn(0, (slideCount - 1).coerceAtLeast(0)))
-                        }
-                    }
-                }
-            }
+            is PptxLinkTarget.Slide -> jumpToSlideWithUndo(target.slideIndex, fromSlideIdx)
+        }
+    }
+
+    val handleDeckLink: (DeckLinkTarget, Int) -> Unit = { target, fromSlideIdx ->
+        when (target) {
+            is DeckLinkTarget.Uri -> pendingExternalUrl = target.url
+            is DeckLinkTarget.GoToSlide -> jumpToSlideWithUndo(target.slideIndex, fromSlideIdx)
         }
     }
 
@@ -230,11 +309,13 @@ fun PresentationReaderScreen(
 
     val colorScheme = MaterialTheme.colorScheme
 
-    if (isPresenting && slideItems.isNotEmpty()) {
+    if (isPresenting && slideCount > 0) {
         FullscreenPresentationOverlay(
-            items = slideItems,
+            totalSlideCount = slideCount,
             aspectRatio = deckAspectRatio,
             initialSlideIndex = presentationStartIndex,
+            deckController = activeController,
+            fallbackItems = fallbackItems,
             onExit = { lastSlideIdx ->
                 isPresenting = false
                 scope.launch {
@@ -388,7 +469,7 @@ fun PresentationReaderScreen(
                     .background(colorScheme.surfaceContainerHighest.copy(alpha = 0.55f))
             ) {
                 when {
-                    !usesPreRendered && documentType == DocumentType.PPT -> {
+                    isLegacyPptWithoutNative -> {
                         Card(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -411,13 +492,13 @@ fun PresentationReaderScreen(
                                     modifier = Modifier.size(38.dp)
                                 )
                                 Text(
-                                    text = "Legacy .ppt format isn't supported yet",
+                                    text = "Native presentation engine unavailable",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colorScheme.onSurface,
                                     textAlign = TextAlign.Center
                                 )
                                 Text(
-                                    text = "Leafpress reads modern PowerPoint (.pptx) decks natively. Open this binary .ppt (97–2003) file in PowerPoint or LibreOffice and save it as .pptx or export as PDF to view it here.",
+                                    text = "Binary .ppt files require the native DeckCraft engine bundled in release builds. In preview builds, open a .pptx deck or install the release APK.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -488,7 +569,7 @@ fun PresentationReaderScreen(
                         }
                     }
 
-                    slideItems.isEmpty() -> {
+                    slideCount <= 0 -> {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -551,17 +632,37 @@ fun PresentationReaderScreen(
                                         .width(scaledWidth + 24.dp)
                                         .testTag("pptx_slides_list")
                                 ) {
-                                    items(
-                                        items = slideItems,
-                                        key = { it.index }
-                                    ) { item ->
-                                        SlideCard(
-                                            item = item,
-                                            slideWidth = scaledWidth,
-                                            slideHeight = scaledHeight,
-                                            scaleFactor = zoomScale,
-                                            onLinkClick = { target -> handleLink(target, item.index) }
-                                        )
+                                    if (activeController != null) {
+                                        items(
+                                            count = slideCount,
+                                            key = { idx -> "native_$idx" }
+                                        ) { slideIdx ->
+                                            val isHidden = activeController.metadata.hiddenSlides.getOrNull(slideIdx) == true
+                                            NativeDeckSlideCard(
+                                                slideIndex = slideIdx,
+                                                isHidden = isHidden,
+                                                controller = activeController,
+                                                slideWidth = scaledWidth,
+                                                slideHeight = scaledHeight,
+                                                onLinkClick = { target -> handleDeckLink(target, slideIdx) },
+                                                onDoubleTap = {
+                                                    zoomScale = if (zoomScale > 1.2f) 1f else 2f
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        items(
+                                            items = fallbackItems,
+                                            key = { it.index }
+                                        ) { item ->
+                                            SlideCard(
+                                                item = item,
+                                                slideWidth = scaledWidth,
+                                                slideHeight = scaledHeight,
+                                                scaleFactor = zoomScale,
+                                                onLinkClick = { target -> handlePptxLink(target, item.index) }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -576,6 +677,160 @@ fun PresentationReaderScreen(
         url = pendingExternalUrl,
         onDismiss = { pendingExternalUrl = null }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NativeDeckSlideCard(
+    slideIndex: Int,
+    isHidden: Boolean,
+    controller: DeckRenderController,
+    slideWidth: Dp,
+    slideHeight: Dp,
+    onLinkClick: (DeckLinkTarget) -> Unit,
+    onDoubleTap: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    var slideData by remember(controller, slideIndex) {
+        mutableStateOf(controller.peekCached(slideIndex, DECK_CARD_RENDER_WIDTH_PX))
+    }
+    var renderError by remember(controller, slideIndex) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(controller, slideIndex) {
+        if (slideData == null) {
+            val res = controller.getOrRenderSlide(slideIndex, DECK_CARD_RENDER_WIDTH_PX)
+            res.fold(
+                onSuccess = { slideData = it },
+                onFailure = { renderError = it.message ?: "Slide render failed" }
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        ) {
+            Text(
+                text = "Slide ${slideIndex + 1}",
+                style = MaterialTheme.typography.labelMedium,
+                color = colorScheme.onSurfaceVariant
+            )
+            if (isHidden) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colorScheme.surfaceContainerHighest
+                ) {
+                    Text(
+                        text = "Hidden",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            shadowElevation = 3.dp,
+            border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
+            color = Color.White,
+            modifier = Modifier
+                .requiredSize(width = slideWidth, height = slideHeight)
+                .clipToBounds()
+                .testTag("pptx_slide_card_$slideIndex")
+        ) {
+            val rendered = slideData
+            when {
+                rendered != null -> {
+                    Image(
+                        bitmap = rendered.imageBitmap,
+                        contentDescription = "Slide ${slideIndex + 1}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(rendered.links) {
+                                detectTapGestures(
+                                    onDoubleTap = { onDoubleTap() },
+                                    onTap = { tapOffset ->
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val h = size.height.toFloat().coerceAtLeast(1f)
+                                        val hit = findDeckLinkAt(
+                                            links = rendered.links,
+                                            tapX = tapOffset.x / w,
+                                            tapY = tapOffset.y / h,
+                                            touchMargin = 0.012f
+                                        )
+                                        if (hit != null) {
+                                            onLinkClick(hit.target)
+                                        }
+                                    }
+                                )
+                            }
+                    )
+                }
+                renderError != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = renderError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+                else -> {
+                    SlideShimmerPlaceholder(darkMode = false, modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+
+        val links = slideData?.links.orEmpty()
+        if (links.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                links.take(6).forEach { link ->
+                    val label = when (val t = link.target) {
+                        is DeckLinkTarget.Uri -> t.url.removePrefix("https://").removePrefix("http://").take(36)
+                        is DeckLinkTarget.GoToSlide -> "Slide ${t.slideIndex + 1}"
+                    }
+                    AssistChip(
+                        onClick = { onLinkClick(link.target) },
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = when (link.target) {
+                                    is DeckLinkTarget.Uri -> Icons.AutoMirrored.Filled.OpenInNew
+                                    is DeckLinkTarget.GoToSlide -> Icons.Rounded.Link
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -918,28 +1173,13 @@ private fun isDarkColor(color: Color): Boolean {
 
 private suspend fun loadPptxFromUri(
     context: Context,
-    uriString: String
+    uriString: String,
+    displayName: String,
+    documentType: DocumentType
 ): Result<PptxPresentation> = withContext(Dispatchers.IO) {
-    val tempDir = File(context.cacheDir, "pptx_tmp").apply { mkdirs() }
-    val tempFile = File(tempDir, "deck_${System.nanoTime()}.pptx")
+    val tempFile = copyPresentationUriToTempFile(context, uriString, displayName, documentType)
+        .getOrElse { return@withContext Result.failure(it) }
     try {
-        val uri = Uri.parse(uriString)
-        val copied = if (uri.scheme == "file" || uri.scheme == null) {
-            val src = File(uri.path ?: uriString)
-            if (!src.exists()) return@withContext Result.failure(IllegalArgumentException("Presentation file not found."))
-            src.inputStream().use { input ->
-                FileOutputStream(tempFile).use { out -> input.copyTo(out) }
-            }
-            true
-        } else {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { out -> input.copyTo(out) }
-                true
-            } ?: false
-        }
-        if (!copied || tempFile.length() == 0L) {
-            return@withContext Result.failure(IllegalArgumentException("Could not read PowerPoint file."))
-        }
         PptxSlideParser.parsePptx(tempFile)
     } catch (e: Exception) {
         Result.failure(e)

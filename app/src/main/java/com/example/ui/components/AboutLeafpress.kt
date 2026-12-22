@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -41,6 +47,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private const val LEAFPRESS_RELEASES_URL = "https://github.com/kazianas-17/Leafpress/releases"
+
+private data class EngineCredit(
+    val name: String,
+    val url: String
+)
+
+private val ENGINE_CREDITS = listOf(
+    EngineCredit("WordCraft", "https://github.com/storytold/wordcraft"),
+    EngineCredit("GridCraft", "https://github.com/storytold/gridcraft"),
+    EngineCredit("DeckCraft", "https://github.com/storytold/deckcraft")
+)
+
 @Composable
 fun LeafpressAboutFooter(
     onClick: () -> Unit,
@@ -57,7 +76,7 @@ fun LeafpressAboutFooter(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = "Leafpress • PDF Toolkit-E-book reader-Multi-format document viewer • About",
+            text = "Leafpress • Made by Anas Ahsan • About",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             textAlign = TextAlign.Center,
@@ -88,6 +107,7 @@ fun AboutLeafpressSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -110,7 +130,7 @@ fun AboutLeafpressSheet(
                         )
                     }
                 }
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Leafpress",
                         style = MaterialTheme.typography.headlineSmall,
@@ -166,7 +186,7 @@ fun AboutLeafpressSheet(
                         "PDF",
                         "DOC / DOCX / RTF / ODT",
                         "XLSX / XLS / XLSB / ODS / CSV",
-                        "PPTX / PPT / PPS / PPSX / POT / POTX",
+                        "PPTX / PPT / PPSX / POTX",
                         "EPUB",
                         "Markdown",
                         "HTML",
@@ -188,6 +208,68 @@ fun AboutLeafpressSheet(
                 }
             }
 
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "CREDITS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.primary
+                    )
+                    Text(
+                        text = "Leafpress's engine is built according to these open-source projects:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 8.dp, bottom = 4.dp)
+                    )
+                    ENGINE_CREDITS.forEachIndexed { idx, credit ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${idx + 1}. ${credit.name}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colorScheme.onSurface
+                            )
+                            IconButton(
+                                onClick = { LinkLauncher.openExternal(context, credit.url) },
+                                modifier = Modifier.testTag("about_credit_${credit.name.lowercase()}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = "Open ${credit.name} repository",
+                                    tint = colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            FilledTonalButton(
+                onClick = { LinkLauncher.openExternal(context, LEAFPRESS_RELEASES_URL) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("about_check_updates_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(text = "Check updates")
+            }
+
             HorizontalDivider(color = colorScheme.outlineVariant)
 
             Row(
@@ -206,7 +288,16 @@ fun AboutLeafpressSheet(
                     color = colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.height(2.dp))
+
+            Text(
+                text = "Leafpress will be always free-open-source and ad-free.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp)
+            )
         }
     }
 }
