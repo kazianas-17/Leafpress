@@ -3,7 +3,7 @@
 
   <h1>Leafpress</h1>
 
-  <h3>Free, open-source, zero-ads PDF toolkit and distraction-free e-book reader for Android.</h3>
+  <h3>Free, open-source, zero-ads document viewer, distraction-free e-book reader and PDF toolkit .</h3>
 
   <p>
     Merge, split, crop, organize, and annotate PDFs, or settle into a quiet reading sanctuary for EPUB, PDF, Word, Markdown, HTML, and TXT.<br />
