@@ -741,6 +741,12 @@ mod pdf_toolkit_phase1 {
             .map_err(|e| format!("Failed to save PDF: {e}"))
     }
 
+    fn strip_encrypt_trailer(doc: &mut Document) {
+        if let Some(Object::Reference(enc_id)) = doc.trailer.remove(b"Encrypt") {
+            doc.objects.remove(&enc_id);
+        }
+    }
+
     fn obj_as_f32(obj: &Object) -> Option<f32> {
         match obj {
             Object::Real(v) => Some(*v as f32),
@@ -890,9 +896,27 @@ mod pdf_toolkit_phase1 {
     }
 
     fn ensure_trailer_id(doc: &mut Document, seed_path: &str) {
-        if doc.trailer.has(b"ID") {
+        let has_valid_id = doc
+            .trailer
+            .get(b"ID")
+            .ok()
+            .and_then(|obj| match obj {
+                Object::Array(arr) => Some(arr),
+                Object::Reference(rid) => doc.objects.get(rid).and_then(|o| o.as_array().ok()),
+                _ => None,
+            })
+            .and_then(|arr| arr.first())
+            .is_some_and(|first| matches!(first, Object::String(b, _) if !b.is_empty()));
+
+        if has_valid_id {
+            if let Ok(Object::Reference(rid)) = doc.trailer.get(b"ID").cloned() {
+                if let Some(resolved) = doc.objects.get(&rid).cloned() {
+                    doc.trailer.set("ID", resolved);
+                }
+            }
             return;
         }
+
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -1110,7 +1134,7 @@ mod pdf_toolkit_phase1 {
         let mut doc = load_doc(input_path, password).map_err(|(wrong_pw, msg)| {
             json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
         })?;
-        doc.trailer.remove(b"Encrypt");
+        strip_encrypt_trailer(&mut doc);
         let page_count = doc.get_pages().len();
         save_doc(&mut doc, output_path).map_err(|e| {
             json!({ "ok": false, "wrongPassword": false, "error": e })
@@ -1118,7 +1142,7 @@ mod pdf_toolkit_phase1 {
         Ok(json!({ "ok": true, "pageCount": page_count }))
     }
 
-    // ---- 3. SET PASSWORD ----
+    // ---- 3. SET PASSWORD (128-BIT V2 + SELF-VERIFY) ----
     pub fn set_password(input_path: &str, output_path: &str, opts: &Value) -> Result<Value, Value> {
         let current_pw = opts.get("currentPassword").and_then(Value::as_str).unwrap_or("");
         let user_pw = opts.get("userPassword").and_then(Value::as_str).unwrap_or("");
@@ -1151,9 +1175,10 @@ mod pdf_toolkit_phase1 {
                 | Permissions::ASSEMBLABLE;
         }
 
-        doc.trailer.remove(b"Encrypt");
-        if doc.version.as_str() < "1.4" {
-            doc.version = "1.5".to_string();
+        let page_count = doc.get_pages().len();
+        strip_encrypt_trailer(&mut doc);
+        if matches!(doc.version.as_str(), "1.0" | "1.1" | "1.2" | "1.3") {
+            doc.version = "1.4".to_string();
         }
         ensure_trailer_id(&mut doc, input_path);
 
@@ -1161,25 +1186,23 @@ mod pdf_toolkit_phase1 {
             document: &doc,
             owner_password: owner_pw,
             user_password: user_pw,
-            key_length: 16,
+            key_length: 128,
             permissions: perms,
-        })
-        .or_else(|_| {
-            EncryptionState::try_from(EncryptionVersion::V2 {
-                document: &doc,
-                owner_password: owner_pw,
-                user_password: user_pw,
-                key_length: 128,
-                permissions: perms,
-            })
         })
         .map_err(|e| json!({ "ok": false, "error": format!("Failed to initialize PDF encryption: {e:?}") }))?;
 
         doc.encrypt(&state)
             .map_err(|e| json!({ "ok": false, "error": format!("Failed to encrypt PDF: {e}") }))?;
 
-        let page_count = doc.get_pages().len();
         save_doc(&mut doc, output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+
+        // Self-verify that the saved encrypted PDF unlocks cleanly with the password just set.
+        let verify_pw = if !user_pw.is_empty() { user_pw } else { owner_pw };
+        Document::load_with_password(output_path, verify_pw).map_err(|e| {
+            let _ = std::fs::remove_file(output_path);
+            json!({ "ok": false, "error": format!("Encryption verification failed: {e}") })
+        })?;
+
         Ok(json!({ "ok": true, "pageCount": page_count }))
     }
 
@@ -1240,7 +1263,10 @@ mod pdf_toolkit_phase1 {
         })?;
 
         let pages_per_sheet = opts.get("pagesPerSheet").and_then(Value::as_u64).unwrap_or(2) as usize;
-        let landscape = opts.get("landscape").and_then(Value::as_bool).unwrap_or(pages_per_sheet == 2 || pages_per_sheet == 6);
+        let landscape = opts
+            .get("landscape")
+            .and_then(Value::as_bool)
+            .unwrap_or(pages_per_sheet == 2 || pages_per_sheet == 6);
         let margin = opts.get("marginPt").and_then(Value::as_f64).unwrap_or(24.0).clamp(0.0, 100.0) as f32;
         let gutter = opts.get("gutterPt").and_then(Value::as_f64).unwrap_or(12.0).clamp(0.0, 60.0) as f32;
         let draw_border = opts.get("drawBorder").and_then(Value::as_bool).unwrap_or(true);
@@ -1344,7 +1370,12 @@ mod pdf_toolkit_phase1 {
             let page_id = dst.add_object(dictionary! {
                 "Type" => "Page",
                 "Parent" => Object::Reference(pages_id),
-                "MediaBox" => vec![0.into(), 0.into(), Object::Real(sheet_w as f64), Object::Real(sheet_h as f64)],
+                "MediaBox" => vec![
+                    0.into(),
+                    0.into(),
+                    Object::Real(sheet_w as f64),
+                    Object::Real(sheet_h as f64),
+                ],
                 "Resources" => dictionary! { "XObject" => Object::Dictionary(xobjects) },
                 "Contents" => Object::Reference(content_id),
             });
@@ -1554,7 +1585,7 @@ mod pdf_toolkit_phase1 {
             }
         }
 
-        // 3) Strip standard /Artifact << /Type /Watermark | /Pagination >> BDC ... EMC blocks from existing content.
+        // 3) Strip standard /Artifact << /Type /Watermark | /Pagination >> BDC ... EMC blocks.
         let bytes = doc.get_page_content(page_id);
         if !bytes.is_empty() {
             if let Ok(content) = Content::decode(&bytes) {
@@ -1562,7 +1593,6 @@ mod pdf_toolkit_phase1 {
                 let mut skip_depth: usize = 0;
                 let mut stripped_here = 0usize;
 
-                // Pre-scan low-opacity ExtGState names for aggressive third-party watermark cleanup.
                 let mut translucent_gs: Vec<Vec<u8>> = Vec::new();
                 if aggressive_watermark {
                     let res = resolve_page_resources(doc, page_id);
@@ -1617,7 +1647,6 @@ mod pdf_toolkit_phase1 {
                         }
                     }
 
-                    // Aggressive fallback: strip self-contained `q ... Q` blocks that set translucent `gs` AND draw rotated/overlay content.
                     if aggressive_watermark && op.operator == "q" {
                         let mut depth = 1usize;
                         let mut end = i + 1;
@@ -1709,7 +1738,6 @@ mod pdf_toolkit_phase1 {
             if skip_first && idx == 0 {
                 continue;
             }
-            // Remove any prior Leafpress page number on this page so re-running replaces cleanly.
             strip_marked_blocks(&mut doc, pid, "PageNumber", b"Pagination", false, false);
 
             let display_num = start_num + (idx as i64) - if skip_first { 1 } else { 0 };
@@ -1943,4 +1971,5 @@ pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeRemov
     let payload = match res { Ok(v) | Err(v) => v.to_string() };
     pdf_toolkit_phase1::to_jstr(&mut env, &payload)
 }
+
 
