@@ -1,10 +1,5 @@
 package com.example.ui.presentation
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -51,7 +46,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,7 +56,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -71,6 +64,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.data.pptx.PptxLinkTarget
+import com.example.ui.books.findActivity
 import com.leafpress.app.engine.DeckLinkTarget
 import kotlinx.coroutines.launch
 import kotlin.math.min
@@ -87,12 +81,13 @@ internal fun FullscreenPresentationOverlay(
     initialSlideIndex: Int,
     deckController: DeckRenderController?,
     fallbackItems: List<SlideDisplayItem>,
+    isLandscape: Boolean,
+    onToggleRotate: () -> Unit,
     onExit: (lastSlideIndex: Int) -> Unit,
     onExternalLinkClick: (String) -> Unit
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
@@ -100,15 +95,11 @@ internal fun FullscreenPresentationOverlay(
     val pagerState = rememberPagerState(initialPage = safeInitial) { totalSlideCount }
 
     var hudVisible by remember { mutableStateOf(true) }
-    var isLandscape by rememberSaveable {
-        mutableStateOf(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
-    }
 
-    // Immersive mode + keep screen on, restored cleanly on exit/dispose
+    // Immersive mode + keep screen on only; orientation lifecycle is owned by PresentationReaderScreen
     DisposableEffect(activity) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
         if (window != null && controller != null) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -122,7 +113,6 @@ internal fun FullscreenPresentationOverlay(
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
-            activity?.requestedOrientation = prevOrientation
         }
     }
 
@@ -404,15 +394,7 @@ internal fun FullscreenPresentationOverlay(
                     color = Color.Black.copy(alpha = 0.58f)
                 ) {
                     IconButton(
-                        onClick = {
-                            val nextLandscape = !isLandscape
-                            isLandscape = nextLandscape
-                            activity?.requestedOrientation = if (nextLandscape) {
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            } else {
-                                ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
-                            }
-                        },
+                        onClick = onToggleRotate,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("pptx_present_rotate_button")
@@ -452,10 +434,4 @@ internal fun SlideShimmerPlaceholder(
         end = Offset(shift + 380f, 220f)
     )
     Box(modifier = modifier.background(brush))
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

@@ -55,9 +55,90 @@ private const val ROW_HEADER_WIDTH_PT = 40f
  * - Rightward text overflow into empty unstyled cells for unwrapped left-aligned text
  * - Embedded anchored images decoded on-demand into an in-memory cache
  * - Sticky frozen panes (`freezeRows`, `freezeCols`) and sticky A/B/C & 1/2/3 headers
- * - Smooth 2D pan + pinch-to-zoom (0.5x..3.0x) and single-tap selection/hyperlink hit-testing
- * - Adaptive Dark / Original Paper rendering modes
+ * - Smooth 2D pan + pinch-to-zoom (0.20x..3.0x) and exact inverse-transform tap hit-testing
+ * - Original White / Neutral Paper default & Adaptive Dark rendering modes
  */
+internal const val SHEET_MIN_ZOOM = 0.20f
+internal const val SHEET_MAX_ZOOM = 3.0f
+
+internal fun computeSheetFitWidthZoom(
+    sheet: PreparedGridSheet,
+    availWidthPx: Float,
+    basePtToPx: Float
+): Float {
+    if (availWidthPx <= 0f || basePtToPx <= 0f || sheet.totalWidthPt <= 0f) return 1.0f
+    val totalUsedWidthPx = sheet.totalWidthPt * basePtToPx
+    return if (totalUsedWidthPx > availWidthPx) {
+        (availWidthPx / totalUsedWidthPx).coerceIn(0.35f, 1.0f)
+    } else {
+        1.0f
+    }
+}
+
+private data class GridViewportGeometry(
+    val viewW: Float,
+    val viewH: Float,
+    val rowHeaderPx: Float,
+    val colHeaderPx: Float,
+    val ptToPx: Float,
+    val visFreezeWPx: Float,
+    val visFreezeHPx: Float,
+    val scrollXPt: Float,
+    val scrollYPt: Float
+) {
+    /**
+     * Exact inverse of the canvas draw translation (`contentLeft - scrollXPt * ptToPx`),
+     * handling frozen rows/columns and returning `null` for header/corner taps.
+     */
+    fun screenToSheetPt(tapX: Float, tapY: Float): Pair<Float, Float>? {
+        if (tapX < rowHeaderPx || tapY < colHeaderPx || ptToPx <= 0f) return null
+        val localX = tapX - rowHeaderPx
+        val localY = tapY - colHeaderPx
+        val sheetXPt = if (localX < visFreezeWPx) {
+            localX / ptToPx
+        } else {
+            scrollXPt + (localX / ptToPx)
+        }
+        val sheetYPt = if (localY < visFreezeHPx) {
+            localY / ptToPx
+        } else {
+            scrollYPt + (localY / ptToPx)
+        }
+        return sheetXPt to sheetYPt
+    }
+}
+
+private fun buildGridViewportGeometry(
+    sheet: PreparedGridSheet,
+    viewW: Float,
+    viewH: Float,
+    scrollXPt: Float,
+    scrollYPt: Float,
+    zoomScale: Float,
+    basePtToPx: Float
+): GridViewportGeometry {
+    val showHeadings = sheet.model.showHeadings
+    val headerZoom = zoomScale.coerceIn(0.75f, 1.4f)
+    val rowHeaderPx = if (showHeadings) ROW_HEADER_WIDTH_PT * basePtToPx * headerZoom else 0f
+    val colHeaderPx = if (showHeadings) COL_HEADER_HEIGHT_PT * basePtToPx * headerZoom else 0f
+    val ptToPx = basePtToPx * zoomScale
+    val contentW = max(1f, viewW - rowHeaderPx)
+    val contentH = max(1f, viewH - colHeaderPx)
+    val visFreezeWPx = min(sheet.freezeWidthPt * ptToPx, contentW)
+    val visFreezeHPx = min(sheet.freezeHeightPt * ptToPx, contentH)
+    return GridViewportGeometry(
+        viewW = viewW,
+        viewH = viewH,
+        rowHeaderPx = rowHeaderPx,
+        colHeaderPx = colHeaderPx,
+        ptToPx = ptToPx,
+        visFreezeWPx = visFreezeWPx,
+        visFreezeHPx = visFreezeHPx,
+        scrollXPt = scrollXPt,
+        scrollYPt = scrollYPt
+    )
+}
+
 @Composable
 internal fun SpreadsheetCanvasView(
     sheet: PreparedGridSheet,
@@ -70,8 +151,10 @@ internal fun SpreadsheetCanvasView(
     activeSearchMatch: SheetCellCoord?,
     imageCache: Map<String, Bitmap>,
     onScrollAndZoomChange: (newScrollXPt: Float, newScrollYPt: Float, newZoom: Float) -> Unit,
-    onViewportSizeChanged: (widthPx: Float, heightPx: Float, ptToPx: Float) -> Unit,
+    onViewportSizeChanged: (availWidthPx: Float, availHeightPx: Float, ptToPx: Float, basePtToPx: Float) -> Unit,
     onCellTap: (row: Int, col: Int) -> Unit,
+    onCellDeselect: () -> Unit,
+    onDoubleTapReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -108,10 +191,10 @@ internal fun SpreadsheetCanvasView(
         } else {
             GridRenderPalette(
                 sheetBg = Color.WHITE,
-                gridline = Color.rgb(212, 218, 226),
-                headerBg = Color.rgb(241, 243, 246),
-                headerBorder = Color.rgb(198, 206, 216),
-                headerText = Color.rgb(74, 84, 96),
+                gridline = Color.rgb(0xD8, 0xDE, 0xE4),
+                headerBg = Color.rgb(0xF1, 0xF3, 0xF5),
+                headerBorder = Color.rgb(0xD8, 0xDE, 0xE4),
+                headerText = Color.rgb(0x4A, 0x55, 0x68),
                 headerSelectedBg = Color.rgb(214, 232, 252),
                 headerSelectedText = Color.rgb(18, 92, 196),
                 selectionFill = Color.argb(38, 26, 115, 232),
@@ -123,16 +206,14 @@ internal fun SpreadsheetCanvasView(
         }
     }
 
-    val ptToPx = basePtToPx * zoomScale
-    val showHeadings = sheet.model.showHeadings
-    val colHeaderPx = if (showHeadings) COL_HEADER_HEIGHT_PT * basePtToPx * zoomScale.coerceIn(0.75f, 1.4f) else 0f
-    val rowHeaderPx = if (showHeadings) ROW_HEADER_WIDTH_PT * basePtToPx * zoomScale.coerceIn(0.75f, 1.4f) else 0f
-    val freezeWPx = sheet.freezeWidthPt * ptToPx
-    val freezeHPx = sheet.freezeHeightPt * ptToPx
-
+    val latestSheet by rememberUpdatedState(sheet)
     val latestScrollX by rememberUpdatedState(scrollXPt)
     val latestScrollY by rememberUpdatedState(scrollYPt)
     val latestZoom by rememberUpdatedState(zoomScale)
+    val latestOnCellTap by rememberUpdatedState(onCellTap)
+    val latestOnCellDeselect by rememberUpdatedState(onCellDeselect)
+    val latestOnDoubleTapReset by rememberUpdatedState(onDoubleTapReset)
+    val latestOnScrollAndZoomChange by rememberUpdatedState(onScrollAndZoomChange)
     val scope = rememberCoroutineScope()
     val flingState = remember { arrayOfNulls<Job>(1) }
 
@@ -140,34 +221,47 @@ internal fun SpreadsheetCanvasView(
         modifier = modifier
             .fillMaxSize()
             .testTag("sheet_canvas_grid")
-            .pointerInput(sheet, ptToPx, rowHeaderPx, colHeaderPx) {
-                detectTapGestures { tap ->
-                    flingState[0]?.cancel()
-                    if (tap.x < rowHeaderPx || tap.y < colHeaderPx) return@detectTapGestures
-                    val localX = tap.x - rowHeaderPx
-                    val localY = tap.y - colHeaderPx
-
-                    val sheetXPt = if (localX < freezeWPx) {
-                        localX / ptToPx
-                    } else {
-                        latestScrollX + (localX / ptToPx)
+            .pointerInput(basePtToPx) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        flingState[0]?.cancel()
+                        latestOnDoubleTapReset()
+                    },
+                    onTap = { tap ->
+                        flingState[0]?.cancel()
+                        val curSheet = latestSheet
+                        val geom = buildGridViewportGeometry(
+                            sheet = curSheet,
+                            viewW = size.width.toFloat(),
+                            viewH = size.height.toFloat(),
+                            scrollXPt = latestScrollX,
+                            scrollYPt = latestScrollY,
+                            zoomScale = latestZoom,
+                            basePtToPx = basePtToPx
+                        )
+                        // Corner header or row/col header taps clear selection cleanly
+                        val sheetPt = geom.screenToSheetPt(tap.x, tap.y)
+                        if (sheetPt == null) {
+                            latestOnCellDeselect()
+                            return@detectTapGestures
+                        }
+                        val (sheetXPt, sheetYPt) = sheetPt
+                        // Tapping outside used grid bounds clears selection cleanly
+                        if (sheetXPt < 0f || sheetYPt < 0f ||
+                            sheetXPt >= curSheet.totalWidthPt || sheetYPt >= curSheet.totalHeightPt ||
+                            curSheet.rowCount <= 0 || curSheet.colCount <= 0
+                        ) {
+                            latestOnCellDeselect()
+                            return@detectTapGestures
+                        }
+                        val col = findFirstVisibleIndex(curSheet.colLeft, sheetXPt)
+                        val row = findFirstVisibleIndex(curSheet.rowTop, sheetYPt)
+                        val (anchorRow, anchorCol) = curSheet.resolveAnchor(row, col)
+                        latestOnCellTap(anchorRow, anchorCol)
                     }
-                    val sheetYPt = if (localY < freezeHPx) {
-                        localY / ptToPx
-                    } else {
-                        latestScrollY + (localY / ptToPx)
-                    }
-
-                    if (sheetXPt < 0f || sheetYPt < 0f || sheetXPt >= sheet.totalWidthPt || sheetYPt >= sheet.totalHeightPt) {
-                        return@detectTapGestures
-                    }
-                    val col = findFirstVisibleIndex(sheet.colLeft, sheetXPt)
-                    val row = findFirstVisibleIndex(sheet.rowTop, sheetYPt)
-                    val (anchorRow, anchorCol) = sheet.resolveAnchor(row, col)
-                    onCellTap(anchorRow, anchorCol)
-                }
+                )
             }
-            .pointerInput(sheet, basePtToPx) {
+            .pointerInput(basePtToPx) {
                 val decay = FloatExponentialDecaySpec(frictionMultiplier = 1.6f)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -197,35 +291,49 @@ internal fun SpreadsheetCanvasView(
                             if (isPinch) didPinch = true
                             if (isPan && !isPinch) didPan = true
 
-                            val newZoom = (liveZoom * zoomChange).coerceIn(0.5f, 3.0f)
-                            val newPtToPx = basePtToPx * newZoom
-                            val newColHeaderPx = if (showHeadings) COL_HEADER_HEIGHT_PT * basePtToPx * newZoom.coerceIn(0.75f, 1.4f) else 0f
-                            val newRowHeaderPx = if (showHeadings) ROW_HEADER_WIDTH_PT * basePtToPx * newZoom.coerceIn(0.75f, 1.4f) else 0f
-                            val availW = max(1f, size.width - newRowHeaderPx)
-                            val availH = max(1f, size.height - newColHeaderPx)
-                            val maxScrollX = max(0f, sheet.totalWidthPt - availW / newPtToPx)
-                            val maxScrollY = max(0f, sheet.totalHeightPt - availH / newPtToPx)
+                            val curSheet = latestSheet
+                            val newZoom = (liveZoom * zoomChange).coerceIn(SHEET_MIN_ZOOM, SHEET_MAX_ZOOM)
+                            val newGeom = buildGridViewportGeometry(
+                                sheet = curSheet,
+                                viewW = size.width.toFloat(),
+                                viewH = size.height.toFloat(),
+                                scrollXPt = liveScrollX,
+                                scrollYPt = liveScrollY,
+                                zoomScale = newZoom,
+                                basePtToPx = basePtToPx
+                            )
+                            val availW = max(1f, size.width - newGeom.rowHeaderPx)
+                            val availH = max(1f, size.height - newGeom.colHeaderPx)
+                            val maxScrollX = max(0f, curSheet.totalWidthPt - availW / newGeom.ptToPx)
+                            val maxScrollY = max(0f, curSheet.totalHeightPt - availH / newGeom.ptToPx)
 
-                            liveScrollX = (liveScrollX - panChange.x / newPtToPx).coerceIn(0f, maxScrollX)
-                            liveScrollY = (liveScrollY - panChange.y / newPtToPx).coerceIn(0f, maxScrollY)
+                            liveScrollX = (liveScrollX - panChange.x / newGeom.ptToPx).coerceIn(0f, maxScrollX)
+                            liveScrollY = (liveScrollY - panChange.y / newGeom.ptToPx).coerceIn(0f, maxScrollY)
                             liveZoom = newZoom
 
-                            onScrollAndZoomChange(liveScrollX, liveScrollY, liveZoom)
+                            latestOnScrollAndZoomChange(liveScrollX, liveScrollY, liveZoom)
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
                     } while (pressedChanges.isNotEmpty())
 
                     if (didPan && !didPinch) {
                         val vel = velocityTracker.calculateVelocity()
-                        val activePtToPx = basePtToPx * liveZoom
-                        val activeColHeaderPx = if (showHeadings) COL_HEADER_HEIGHT_PT * basePtToPx * liveZoom.coerceIn(0.75f, 1.4f) else 0f
-                        val activeRowHeaderPx = if (showHeadings) ROW_HEADER_WIDTH_PT * basePtToPx * liveZoom.coerceIn(0.75f, 1.4f) else 0f
-                        val availW = max(1f, size.width - activeRowHeaderPx)
-                        val availH = max(1f, size.height - activeColHeaderPx)
-                        val maxScrollX = max(0f, sheet.totalWidthPt - availW / activePtToPx)
-                        val maxScrollY = max(0f, sheet.totalHeightPt - availH / activePtToPx)
-                        val vxPt = -vel.x / activePtToPx
-                        val vyPt = -vel.y / activePtToPx
+                        val curSheet = latestSheet
+                        val activeGeom = buildGridViewportGeometry(
+                            sheet = curSheet,
+                            viewW = size.width.toFloat(),
+                            viewH = size.height.toFloat(),
+                            scrollXPt = liveScrollX,
+                            scrollYPt = liveScrollY,
+                            zoomScale = liveZoom,
+                            basePtToPx = basePtToPx
+                        )
+                        val availW = max(1f, size.width - activeGeom.rowHeaderPx)
+                        val availH = max(1f, size.height - activeGeom.colHeaderPx)
+                        val maxScrollX = max(0f, curSheet.totalWidthPt - availW / activeGeom.ptToPx)
+                        val maxScrollY = max(0f, curSheet.totalHeightPt - availH / activeGeom.ptToPx)
+                        val vxPt = -vel.x / activeGeom.ptToPx
+                        val vyPt = -vel.y / activeGeom.ptToPx
                         if (abs(vxPt) > 60f || abs(vyPt) > 60f) {
                             flingState[0] = scope.launch {
                                 var prevX = 0f
@@ -238,7 +346,7 @@ internal fun SpreadsheetCanvasView(
                                             val delta = value - prevX
                                             prevX = value
                                             curX = (curX + delta).coerceIn(0f, maxScrollX)
-                                            onScrollAndZoomChange(curX, curY, liveZoom)
+                                            latestOnScrollAndZoomChange(curX, curY, liveZoom)
                                         }
                                     }
                                 }
@@ -248,7 +356,7 @@ internal fun SpreadsheetCanvasView(
                                             val delta = value - prevY
                                             prevY = value
                                             curY = (curY + delta).coerceIn(0f, maxScrollY)
-                                            onScrollAndZoomChange(curX, curY, liveZoom)
+                                            latestOnScrollAndZoomChange(curX, curY, liveZoom)
                                         }
                                     }
                                 }
@@ -262,12 +370,25 @@ internal fun SpreadsheetCanvasView(
     ) {
         val viewW = size.width
         val viewH = size.height
-        onViewportSizeChanged(viewW - rowHeaderPx, viewH - colHeaderPx, ptToPx)
-
-        val contentLeft = rowHeaderPx
-        val contentTop = colHeaderPx
+        val geom = buildGridViewportGeometry(
+            sheet = sheet,
+            viewW = viewW,
+            viewH = viewH,
+            scrollXPt = scrollXPt,
+            scrollYPt = scrollYPt,
+            zoomScale = zoomScale,
+            basePtToPx = basePtToPx
+        )
+        val ptToPx = geom.ptToPx
+        val contentLeft = geom.rowHeaderPx
+        val contentTop = geom.colHeaderPx
         val contentW = max(1f, viewW - contentLeft)
         val contentH = max(1f, viewH - contentTop)
+        val visFreezeW = geom.visFreezeWPx
+        val visFreezeH = geom.visFreezeHPx
+        val showHeadings = sheet.model.showHeadings
+
+        onViewportSizeChanged(viewW - contentLeft, viewH - contentTop, ptToPx, basePtToPx)
 
         drawIntoCanvas { composeCanvas ->
             val nc = composeCanvas.nativeCanvas
@@ -278,8 +399,6 @@ internal fun SpreadsheetCanvasView(
 
             val freezeRows = sheet.model.freezeRows.coerceIn(0, sheet.rowCount)
             val freezeCols = sheet.model.freezeCols.coerceIn(0, sheet.colCount)
-            val visFreezeW = min(freezeWPx, contentW)
-            val visFreezeH = min(freezeHPx, contentH)
 
             val bodyStartXPt = scrollXPt
             val bodyEndXPt = scrollXPt + contentW / ptToPx

@@ -360,7 +360,7 @@ internal fun resolveCellTextColor(
         return explicit
     }
 
-    return if (bgIsDark) Color.rgb(232, 237, 242) else Color.rgb(28, 32, 38)
+    return if (bgIsDark) Color.rgb(232, 237, 242) else Color.rgb(0x1A, 0x1D, 0x21)
 }
 
 internal fun decodeSampledImageSafe(path: String, maxDimPx: Int = 1280): Bitmap? {

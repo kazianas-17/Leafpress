@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,7 +69,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -92,7 +90,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 internal data class SheetCellCoord(val row: Int, val col: Int)
 
@@ -106,7 +106,6 @@ fun SpreadsheetReaderScreen(
 ) {
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
-    val appLooksDark = colorScheme.surface.luminance() < 0.4f || isSystemInDarkTheme()
 
     val sessionId = remember(uriString) { UUID.randomUUID().toString() }
     val imageCacheDir = remember(sessionId) { File(context.cacheDir, "grid_images/$sessionId") }
@@ -118,6 +117,7 @@ fun SpreadsheetReaderScreen(
     var activeSheetIndex by remember { mutableIntStateOf(0) }
     var reloadKey by remember { mutableIntStateOf(0) }
 
+    // FIX 6: Start with no cell pre-selected
     var selectedCell by remember { mutableStateOf<SheetCellCoord?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var scrollXPt by remember { mutableFloatStateOf(0f) }
@@ -125,8 +125,11 @@ fun SpreadsheetReaderScreen(
     var viewportWidthPx by remember { mutableFloatStateOf(0f) }
     var viewportHeightPx by remember { mutableFloatStateOf(0f) }
     var currentPtToPx by remember { mutableFloatStateOf(1f) }
+    var currentBasePtToPx by remember { mutableFloatStateOf(1f) }
+    var pendingFitWidthForSheet by remember { mutableIntStateOf(0) }
 
-    var adaptiveDark by rememberSaveable { mutableStateOf(appLooksDark) }
+    // FIX 7: Default Excel viewer to clean White / Neutral Paper mode regardless of system dark theme
+    var adaptiveDark by rememberSaveable { mutableStateOf(false) }
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var activeMatchIndex by remember { mutableIntStateOf(0) }
@@ -169,13 +172,8 @@ fun SpreadsheetReaderScreen(
                 activeSheetIndex = 0
                 scrollXPt = 0f
                 scrollYPt = 0f
-                val firstSheet = prepared.firstOrNull()
-                selectedCell = if (firstSheet != null && firstSheet.rowCount > 0 && firstSheet.colCount > 0) {
-                    val (ar, ac) = firstSheet.resolveAnchor(0, 0)
-                    SheetCellCoord(ar, ac)
-                } else {
-                    null
-                }
+                selectedCell = null
+                pendingFitWidthForSheet = 0
             },
             onFailure = { err ->
                 errorMessage = err.message ?: "Unable to read spreadsheet."
@@ -187,6 +185,17 @@ fun SpreadsheetReaderScreen(
     }
 
     val currentSheet = preparedSheets.getOrNull(activeSheetIndex)
+
+    // FIX 5: Automatically apply smart Fit Width initial zoom once viewport width is measured
+    LaunchedEffect(pendingFitWidthForSheet, currentSheet, viewportWidthPx, currentBasePtToPx) {
+        val sheet = currentSheet ?: return@LaunchedEffect
+        if (pendingFitWidthForSheet == activeSheetIndex && viewportWidthPx > 0f && currentBasePtToPx > 0f) {
+            zoomScale = computeSheetFitWidthZoom(sheet, viewportWidthPx, currentBasePtToPx)
+            scrollXPt = 0f
+            scrollYPt = 0f
+            pendingFitWidthForSheet = -1
+        }
+    }
 
     // Decode embedded images for the active worksheet off the main thread
     LaunchedEffect(currentSheet) {
@@ -321,8 +330,8 @@ fun SpreadsheetReaderScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { zoomScale = (zoomScale - 0.2f).coerceAtLeast(0.5f) },
-                                enabled = zoomScale > 0.51f,
+                                onClick = { zoomScale = (zoomScale - 0.15f).coerceAtLeast(SHEET_MIN_ZOOM) },
+                                enabled = zoomScale > SHEET_MIN_ZOOM + 0.01f,
                                 modifier = Modifier.testTag("sheet_zoom_out")
                             ) {
                                 Icon(
@@ -331,8 +340,8 @@ fun SpreadsheetReaderScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { zoomScale = (zoomScale + 0.2f).coerceAtMost(3.0f) },
-                                enabled = zoomScale < 2.99f,
+                                onClick = { zoomScale = (zoomScale + 0.15f).coerceAtMost(SHEET_MAX_ZOOM) },
+                                enabled = zoomScale < SHEET_MAX_ZOOM - 0.01f,
                                 modifier = Modifier.testTag("sheet_zoom_in")
                             ) {
                                 Icon(
@@ -413,10 +422,8 @@ fun SpreadsheetReaderScreen(
                                         activeSheetIndex = idx
                                         scrollXPt = 0f
                                         scrollYPt = 0f
-                                        selectedCell = if (sheet.rowCount > 0 && sheet.colCount > 0) {
-                                            val (ar, ac) = sheet.resolveAnchor(0, 0)
-                                            SheetCellCoord(ar, ac)
-                                        } else null
+                                        selectedCell = null
+                                        pendingFitWidthForSheet = idx
                                     },
                                     text = {
                                         Text(
@@ -626,6 +633,38 @@ fun SpreadsheetReaderScreen(
                                             )
                                         }
                                     }
+                                    if (selectedCell != null) {
+                                        IconButton(
+                                            onClick = { selectedCell = null },
+                                            modifier = Modifier.testTag("sheet_clear_selection_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Clear selected cell",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        // Compact zoom % pill (tap resets to Fit Width)
+                                        val fitZoom = computeSheetFitWidthZoom(currentSheet, viewportWidthPx, currentBasePtToPx)
+                                        Surface(
+                                            onClick = {
+                                                zoomScale = fitZoom
+                                                scrollXPt = 0f
+                                                scrollYPt = 0f
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier.testTag("sheet_zoom_fit_pill")
+                                        ) {
+                                            Text(
+                                                text = "${(zoomScale * 100f).roundToInt()}%",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 HorizontalDivider(color = colorScheme.outlineVariant)
                             }
@@ -671,28 +710,28 @@ fun SpreadsheetReaderScreen(
                                 scrollYPt = newY
                                 zoomScale = newZoom
                             },
-                            onViewportSizeChanged = { w, h, ptToPx ->
+                            onViewportSizeChanged = { w, h, ptToPx, basePtToPx ->
                                 if (viewportWidthPx != w) viewportWidthPx = w
                                 if (viewportHeightPx != h) viewportHeightPx = h
                                 if (currentPtToPx != ptToPx) currentPtToPx = ptToPx
+                                if (currentBasePtToPx != basePtToPx) currentBasePtToPx = basePtToPx
                             },
                             onCellTap = { row, col ->
                                 val clicked = SheetCellCoord(row, col)
-                                val alreadySelected = selectedCell == clicked
-                                selectedCell = clicked
-                                val cell = currentSheet.cellAt(row, col)
-                                val link = cell?.hyperlink
-                                if (link != null && alreadySelected) {
-                                    if (cell.hyperlinkExternal || LinkLauncher.isSafeExternalUrl(link)) {
-                                        val normalized = LinkLauncher.normalizeUrl(link)
-                                        if (LinkLauncher.isSafeExternalUrl(normalized)) {
-                                            pendingExternalUrl = normalized
-                                        }
-                                    } else {
-                                        parseInternalCellJump(link, activeSheetIndex, rawSheets)?.let { jump ->
-                                            handleInternalJump(jump)
-                                        }
-                                    }
+                                // FIX 6: Tapping the already-selected cell (or merge anchor) toggles it OFF
+                                selectedCell = if (selectedCell == clicked) null else clicked
+                            },
+                            onCellDeselect = {
+                                selectedCell = null
+                            },
+                            onDoubleTapReset = {
+                                val fitZoom = computeSheetFitWidthZoom(currentSheet, viewportWidthPx, currentBasePtToPx)
+                                if (abs(zoomScale - fitZoom) > 0.08f) {
+                                    zoomScale = fitZoom
+                                    scrollXPt = 0f
+                                    scrollYPt = 0f
+                                } else {
+                                    zoomScale = 1.0f.takeIf { fitZoom < 0.92f } ?: 1.5f
                                 }
                             },
                             modifier = Modifier.weight(1f)

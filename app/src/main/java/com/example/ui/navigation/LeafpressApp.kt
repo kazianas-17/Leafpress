@@ -65,6 +65,7 @@ import com.example.ui.books.BooksScreen
 import com.example.ui.books.EpubBookReaderScreen
 import com.example.ui.books.EpubBookReaderViewModel
 import com.example.ui.books.PdfBookReaderScreen
+import com.example.ui.components.SelectPdfBottomSheet
 import com.example.ui.crop.CropScreen
 import com.example.ui.crop.CropViewModel
 import com.example.ui.docx.DocxViewerScreen
@@ -265,6 +266,7 @@ fun LeafpressApp(
     val saveableStateHolder = rememberSaveableStateHolder()
     var selectedHubTab by rememberSaveable { mutableIntStateOf(HubDestination.HOME.tabIndex) }
     var pendingPickerAction by remember { mutableStateOf(PendingPdfPickerAction.OPEN_VIEWER) }
+    var pendingPdfSheetAction by remember { mutableStateOf<PendingPdfPickerAction?>(null) }
     var documentMutationSignal by remember { mutableIntStateOf(0) }
 
     // General document routing (from Home, Tools, or external QuickPreview hand-off)
@@ -407,9 +409,8 @@ fun LeafpressApp(
     }
 
     val launchQuickOrganize: () -> Unit = {
-        val latestPdf = recentPdfs.firstOrNull()
-        if (latestPdf != null) {
-            navController.navigate(PageOrganizerRoute(latestPdf.uriString, latestPdf.displayName))
+        if (recentPdfs.isNotEmpty()) {
+            pendingPdfSheetAction = PendingPdfPickerAction.OPEN_ORGANIZE
         } else {
             pendingPickerAction = PendingPdfPickerAction.OPEN_ORGANIZE
             pickPdfLauncher.launch(arrayOf("application/pdf"))
@@ -417,9 +418,8 @@ fun LeafpressApp(
     }
 
     val launchQuickCrop: () -> Unit = {
-        val latestPdf = recentPdfs.firstOrNull()
-        if (latestPdf != null) {
-            navController.navigate(CropRoute(latestPdf.uriString, latestPdf.displayName, 0))
+        if (recentPdfs.isNotEmpty()) {
+            pendingPdfSheetAction = PendingPdfPickerAction.OPEN_CROP
         } else {
             pendingPickerAction = PendingPdfPickerAction.OPEN_CROP
             pickPdfLauncher.launch(arrayOf("application/pdf"))
@@ -959,6 +959,29 @@ fun LeafpressApp(
             Box(modifier = Modifier.fillMaxSize()) {
                 navHostContent(Modifier.fillMaxSize())
             }
+        }
+
+        val activeSheetAction = pendingPdfSheetAction
+        if (activeSheetAction != null) {
+            val isOrganize = activeSheetAction == PendingPdfPickerAction.OPEN_ORGANIZE
+            SelectPdfBottomSheet(
+                title = if (isOrganize) "Select a PDF to Organize" else "Select a PDF to Crop",
+                recentPdfs = recentPdfs,
+                onBrowseStorage = {
+                    pendingPdfSheetAction = null
+                    pendingPickerAction = activeSheetAction
+                    pickPdfLauncher.launch(arrayOf("application/pdf"))
+                },
+                onSelectPdf = { pdf ->
+                    pendingPdfSheetAction = null
+                    if (isOrganize) {
+                        navController.navigate(PageOrganizerRoute(pdf.uriString, pdf.displayName))
+                    } else {
+                        navController.navigate(CropRoute(pdf.uriString, pdf.displayName, 0))
+                    }
+                },
+                onDismiss = { pendingPdfSheetAction = null }
+            )
         }
     }
 }

@@ -2,7 +2,11 @@ package com.example.ui.components
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -23,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -40,12 +44,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import kotlin.math.roundToInt
 
 private const val LEAFPRESS_RELEASES_URL = "https://github.com/kazianas-17/Leafpress/releases"
 
@@ -116,18 +128,45 @@ fun AboutLeafpressSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                val iconSizeDp = 52.dp
+                val iconSizePx = with(LocalDensity.current) { iconSizeDp.roundToPx() }.coerceAtLeast(128)
+                val appIconBitmap = remember(context, iconSizePx) {
+                    loadLauncherIconBitmap(context, iconSizePx)
+                }
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colorScheme.primaryContainer,
-                    modifier = Modifier.size(48.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .size(iconSizeDp)
+                        .testTag("about_app_icon")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.MenuBook,
-                            contentDescription = null,
-                            tint = colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(26.dp)
+                    if (appIconBitmap != null) {
+                        Image(
+                            bitmap = appIconBitmap,
+                            contentDescription = "Leafpress app icon",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_background),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                contentDescription = "Leafpress app icon",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = 1.45f
+                                        scaleY = 1.45f
+                                    }
+                            )
+                        }
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -315,4 +354,28 @@ private fun readAppVersionName(context: Context): String {
         }
         info.versionName?.takeIf { it.isNotBlank() } ?: "1.0"
     }.getOrDefault("1.0")
+}
+
+private fun loadLauncherIconBitmap(context: Context, sizePx: Int): ImageBitmap? {
+    return runCatching {
+        val drawable = context.packageManager.getApplicationIcon(context.applicationInfo)
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable is AdaptiveIconDrawable) {
+            // Render the full 108dp adaptive layers scaled so the 72dp visible safe zone fills our badge cleanly
+            val extra = (sizePx * 0.25f).roundToInt()
+            drawable.background?.let { bg ->
+                bg.setBounds(-extra, -extra, sizePx + extra, sizePx + extra)
+                bg.draw(canvas)
+            }
+            drawable.foreground?.let { fg ->
+                fg.setBounds(-extra, -extra, sizePx + extra, sizePx + extra)
+                fg.draw(canvas)
+            }
+        } else {
+            drawable.setBounds(0, 0, sizePx, sizePx)
+            drawable.draw(canvas)
+        }
+        bitmap.asImageBitmap()
+    }.getOrNull()
 }

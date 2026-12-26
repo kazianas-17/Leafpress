@@ -40,6 +40,7 @@
         <!-- Dedicated Quick Preview Activity for external apps (WhatsApp, Files, Gmail, etc.) -->
         <activity
             android:name=".QuickPreviewActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.Leafpress">

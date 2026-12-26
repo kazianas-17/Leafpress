@@ -1,6 +1,8 @@
 package com.example.ui.presentation
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,9 +12,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,11 +47,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -56,7 +62,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -73,19 +81,24 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
@@ -111,15 +124,18 @@ import com.example.data.pptx.PptxSlide
 import com.example.data.pptx.PptxSlideElement
 import com.example.data.pptx.PptxSlideParser
 import com.example.domain.model.DocumentType
+import com.example.ui.books.findActivity
+import com.example.ui.books.toggleReaderScreenOrientation
 import com.example.ui.components.DocumentTopBar
 import com.example.ui.components.ExternalLinkConfirmSheet
 import com.leafpress.app.engine.DeckLinkTarget
 import com.leafpress.app.engine.DeckNativeBridge
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -133,6 +149,9 @@ fun PresentationReaderScreen(
     preRenderedAspectRatio: Float = 16f / 9f
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val configuration = LocalConfiguration.current
+    val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
@@ -152,7 +171,33 @@ fun PresentationReaderScreen(
     var presentationStartIndex by rememberSaveable { mutableIntStateOf(0) }
     var isExportingPdf by remember { mutableStateOf(false) }
 
-    // Ensure native deck handle and temp file are always released on exit or reload
+    // FIX 1: Track slider drag state independently from LazyListState scroll position
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var dragSlidePosition by remember { mutableFloatStateOf(0f) }
+
+    // FIX 2: Own orientation state across both normal viewer and fullscreen Presentation Mode
+    var isLandscape by rememberSaveable {
+        mutableStateOf(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
+    LaunchedEffect(configuration.orientation) {
+        isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }
+    val onToggleRotate: () -> Unit = {
+        toggleReaderScreenOrientation(activity, isLandscape)
+        isLandscape = !isLandscape
+    }
+
+    // Restore orientation ONLY when genuinely leaving PresentationReaderScreen on Android 15+
+    DisposableEffect(context, view) {
+        onDispose {
+            val host = context.findActivity()
+            if (host != null && !host.isChangingConfigurations) {
+                host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    // Release native deck handle on exit/reload (persistent fingerprint cache stays intact on disk)
     DisposableEffect(deckController) {
         val active = deckController
         onDispose {
@@ -172,24 +217,29 @@ fun PresentationReaderScreen(
 
         if (useNativeEngine) {
             val openRes = withContext(Dispatchers.IO) {
-                val tempFile = copyPresentationUriToTempFile(context, uriString, displayName, documentType)
-                    .getOrElse { return@withContext Result.failure<DeckRenderController>(it) }
+                val fingerprint = computeDeckFingerprint(context, uriString, displayName)
+                val cachedDeckFile = getOrCopyDeckFileToCache(
+                    context = context,
+                    uriString = uriString,
+                    displayName = displayName,
+                    documentType = documentType,
+                    fingerprint = fingerprint
+                ).getOrElse { return@withContext Result.failure<DeckRenderController>(it) }
                 val fontDir = ensureSharedWordFontsDir(context)
-                val metaRes = DeckNativeBridge.openDeck(tempFile, fontDir)
+                val metaRes = DeckNativeBridge.openDeck(cachedDeckFile, fontDir)
                 metaRes.fold(
                     onSuccess = { meta ->
                         Result.success(
                             DeckRenderController(
                                 context = context.applicationContext,
-                                inputFile = tempFile,
+                                inputFile = cachedDeckFile,
                                 fontDir = fontDir,
-                                uriString = uriString,
+                                fingerprint = fingerprint,
                                 metadata = meta
                             )
                         )
                     },
                     onFailure = { err ->
-                        runCatching { tempFile.delete() }
                         Result.failure(err)
                     }
                 )
@@ -227,19 +277,105 @@ fun PresentationReaderScreen(
         else -> presentation?.aspectRatio ?: (16f / 9f)
     }
 
-    val currentSlideIndex by remember {
-        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (slideCount - 1).coerceAtLeast(0)) }
+    // FIX 1: Derive active slide index from the visible item closest to viewport center
+    val visibleSlideIndex by remember(slideCount) {
+        derivedStateOf {
+            val maxIdx = (slideCount - 1).coerceAtLeast(0)
+            val layoutInfo = listState.layoutInfo
+            val visible = layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) {
+                listState.firstVisibleItemIndex.coerceIn(0, maxIdx)
+            } else {
+                val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
+                visible.minByOrNull { item ->
+                    val itemCenter = item.offset + item.size / 2
+                    abs(itemCenter - viewportCenter)
+                }?.index?.coerceIn(0, maxIdx) ?: listState.firstVisibleItemIndex.coerceIn(0, maxIdx)
+            }
+        }
+    }
+    val displaySlideIndex = if (isDraggingSlider) {
+        dragSlidePosition.roundToInt().coerceIn(0, (slideCount - 1).coerceAtLeast(0))
+    } else {
+        visibleSlideIndex
     }
 
-    // Prefetch adjacent slides (current - 1, current + 1) when scrolling native decks
-    LaunchedEffect(activeController, currentSlideIndex, isPresenting) {
+    // FIX 8: Right-sized widths + centralized visible-first priority render scheduler
+    val targetCardWidthPx = if (zoomScale > 1.3f) DECK_ZOOM_RENDER_WIDTH_PX else DECK_CARD_RENDER_WIDTH_PX
+    val renderedSlides = remember(activeController) { mutableStateMapOf<Int, CachedDeckSlide>() }
+    val renderedSlideWidths = remember(activeController) { mutableStateMapOf<Int, Int>() }
+    val slideRenderErrors = remember(activeController) { mutableStateMapOf<Int, String>() }
+    val visibleIndicesFlow = remember(activeController) { MutableStateFlow<List<Int>>(emptyList()) }
+
+    LaunchedEffect(activeController, listState) {
+        if (activeController == null) return@LaunchedEffect
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.map { it.index }
+        }.collect { indices ->
+            visibleIndicesFlow.value = indices
+        }
+    }
+
+    LaunchedEffect(activeController, isPresenting, targetCardWidthPx) {
         val dc = activeController ?: return@LaunchedEffect
-        if (isPresenting) return@LaunchedEffect
-        listOf(currentSlideIndex, currentSlideIndex + 1, currentSlideIndex - 1)
-            .filter { it in 0 until slideCount }
-            .forEach { idx ->
-                launch { dc.getOrRenderSlide(idx, DECK_CARD_RENDER_WIDTH_PX) }
+        if (isPresenting || slideCount <= 0) return@LaunchedEffect
+
+        // Reset errors when target width changes so retry is possible at new resolution
+        slideRenderErrors.clear()
+
+        fun needsRender(idx: Int): Boolean {
+            if (idx !in 0 until slideCount) return false
+            if (slideRenderErrors.containsKey(idx)) return false
+            val curWidth = renderedSlideWidths[idx] ?: 0
+            return curWidth < targetCardWidthPx
+        }
+
+        fun pickNextPrioritySlide(visible: List<Int>): Int? {
+            // 1. Always render the first unrendered currently-visible slide first
+            val visibleCandidate = visible.firstOrNull { needsRender(it) }
+            if (visibleCandidate != null) return visibleCandidate
+
+            // 2. Only once all visible slides are rendered, quietly prefetch adjacent slides
+            if (visible.isNotEmpty()) {
+                val firstVis = visible.minOrNull() ?: 0
+                val lastVis = visible.maxOrNull() ?: 0
+                val prefetchOrder = listOf(lastVis + 1, firstVis - 1, lastVis + 2)
+                return prefetchOrder.firstOrNull { needsRender(it) }
             }
+
+            // Fallback before first layout pass
+            return if (needsRender(0)) 0 else null
+        }
+
+        while (true) {
+            val nextIdx = pickNextPrioritySlide(visibleIndicesFlow.value)
+            if (nextIdx == null) {
+                // Suspend until the user scrolls to new unrendered slides
+                visibleIndicesFlow.first { latest -> pickNextPrioritySlide(latest) != null }
+                continue
+            }
+
+            // Fast-path memory cache hit avoids launching IO work
+            val memHit = dc.peekCached(nextIdx, targetCardWidthPx)
+            if (memHit != null) {
+                renderedSlides[nextIdx] = memHit
+                renderedSlideWidths[nextIdx] = targetCardWidthPx
+                continue
+            }
+
+            val res = dc.getOrRenderSlide(nextIdx, targetCardWidthPx)
+            res.fold(
+                onSuccess = { slide ->
+                    // Atomically swap in sharper bitmap without flashing blank placeholder
+                    renderedSlides[nextIdx] = slide
+                    renderedSlideWidths[nextIdx] = targetCardWidthPx
+                    slideRenderErrors.remove(nextIdx)
+                },
+                onFailure = { err ->
+                    slideRenderErrors[nextIdx] = err.message ?: "Slide render failed"
+                }
+            )
+        }
     }
 
     val createPdfLauncher = rememberLauncherForActivityResult(
@@ -249,7 +385,7 @@ fun PresentationReaderScreen(
         scope.launch {
             isExportingPdf = true
             val result = if (activeController != null) {
-                activeController.exportToPdf(context, targetUri, DECK_CARD_RENDER_WIDTH_PX)
+                activeController.exportToPdf(context, targetUri, DECK_ZOOM_RENDER_WIDTH_PX)
             } else {
                 exportSlidesToPdfUri(
                     context = context,
@@ -316,6 +452,8 @@ fun PresentationReaderScreen(
             initialSlideIndex = presentationStartIndex,
             deckController = activeController,
             fallbackItems = fallbackItems,
+            isLandscape = isLandscape,
+            onToggleRotate = onToggleRotate,
             onExit = { lastSlideIdx ->
                 isPresenting = false
                 scope.launch {
@@ -336,8 +474,77 @@ fun PresentationReaderScreen(
                     DocumentTopBar(
                         title = displayName,
                         onBack = onBack,
-                        actions = extraTopBarActions
+                        actions = {
+                            if (!isLoading && slideCount > 0) {
+                                IconButton(
+                                    onClick = onToggleRotate,
+                                    modifier = Modifier.testTag("pptx_rotate_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ScreenRotation,
+                                        contentDescription = if (isLandscape) "Rotate to portrait" else "Rotate to landscape"
+                                    )
+                                }
+                            }
+                            extraTopBarActions()
+                        }
                     )
+                    if (!isLoading && slideCount > 0) {
+                        HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "$slideCount ${if (slideCount == 1) "slide" else "slides"} · View-only",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { zoomScale = (zoomScale - 0.25f).coerceAtLeast(1.0f) },
+                                    enabled = zoomScale > 1.01f,
+                                    modifier = Modifier.testTag("pptx_zoom_out")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Remove,
+                                        contentDescription = "Zoom out"
+                                    )
+                                }
+                                Surface(
+                                    onClick = { zoomScale = 1.0f },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (zoomScale > 1.01f) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.testTag("pptx_zoom_reset_pill")
+                                ) {
+                                    Text(
+                                        text = "${(zoomScale * 100f).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (zoomScale > 1.01f) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { zoomScale = (zoomScale + 0.25f).coerceAtMost(4.0f) },
+                                    enabled = zoomScale < 3.99f,
+                                    modifier = Modifier.testTag("pptx_zoom_in")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Zoom in"
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             },
             snackbarHost = {
@@ -370,19 +577,24 @@ fun PresentationReaderScreen(
                                         modifier = Modifier.testTag("pptx_slide_counter_pill")
                                     ) {
                                         Text(
-                                            text = "${currentSlideIndex + 1} / $slideCount",
+                                            text = "${displaySlideIndex + 1} / $slideCount",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = colorScheme.onPrimaryContainer,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                         )
                                     }
                                     Slider(
-                                        value = currentSlideIndex.toFloat(),
-                                        onValueChange = { v ->
-                                            val idx = v.roundToInt().coerceIn(0, slideCount - 1)
+                                        value = if (isDraggingSlider) dragSlidePosition else visibleSlideIndex.toFloat(),
+                                        onValueChange = { newValue ->
+                                            isDraggingSlider = true
+                                            dragSlidePosition = newValue
+                                            val idx = newValue.roundToInt().coerceIn(0, slideCount - 1)
                                             scope.launch { listState.scrollToItem(idx) }
                                         },
-                                        valueRange = 0f..(slideCount - 1).toFloat(),
+                                        onValueChangeFinished = {
+                                            isDraggingSlider = false
+                                        },
+                                        valueRange = 0f..(slideCount - 1).coerceAtLeast(1).toFloat(),
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("pptx_slide_slider")
@@ -397,7 +609,7 @@ fun PresentationReaderScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        presentationStartIndex = currentSlideIndex
+                                        presentationStartIndex = visibleSlideIndex
                                         isPresenting = true
                                     },
                                     modifier = Modifier
@@ -592,9 +804,6 @@ fun PresentationReaderScreen(
                     }
 
                     else -> {
-                        val transformState = rememberTransformableState { zoomChange, _, _ ->
-                            zoomScale = (zoomScale * zoomChange).coerceIn(1f, 3f)
-                        }
                         val horizontalScroll = rememberScrollState()
 
                         BoxWithConstraints(
@@ -603,11 +812,29 @@ fun PresentationReaderScreen(
                                 .pointerInput(Unit) {
                                     detectTapGestures(
                                         onDoubleTap = {
-                                            zoomScale = if (zoomScale > 1.2f) 1f else 2f
+                                            zoomScale = if (zoomScale > 1.25f) 1.0f else 2.2f
                                         }
                                     )
                                 }
-                                .transformable(state = transformState)
+                                // Only consume 2-finger pinch gestures so single-finger vertical scrolling stays 100% smooth
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount >= 2) {
+                                                val zoomChange = event.calculateZoom()
+                                                if (abs(zoomChange - 1f) > 0.002f) {
+                                                    zoomScale = (zoomScale * zoomChange).coerceIn(1.0f, 4.0f)
+                                                    event.changes.forEach { ch ->
+                                                        if (ch.positionChanged()) ch.consume()
+                                                    }
+                                                }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                    }
+                                }
                         ) {
                             val baseWidth = (maxWidth - 24.dp).coerceAtLeast(240.dp)
                             val scaledWidth = baseWidth * zoomScale
@@ -638,15 +865,19 @@ fun PresentationReaderScreen(
                                             key = { idx -> "native_$idx" }
                                         ) { slideIdx ->
                                             val isHidden = activeController.metadata.hiddenSlides.getOrNull(slideIdx) == true
+                                            val cached = renderedSlides[slideIdx]
+                                                ?: activeController.peekCached(slideIdx, targetCardWidthPx)
+                                                ?: activeController.peekCached(slideIdx, DECK_CARD_RENDER_WIDTH_PX)
                                             NativeDeckSlideCard(
                                                 slideIndex = slideIdx,
                                                 isHidden = isHidden,
-                                                controller = activeController,
+                                                slideData = cached,
+                                                renderError = slideRenderErrors[slideIdx],
                                                 slideWidth = scaledWidth,
                                                 slideHeight = scaledHeight,
                                                 onLinkClick = { target -> handleDeckLink(target, slideIdx) },
                                                 onDoubleTap = {
-                                                    zoomScale = if (zoomScale > 1.2f) 1f else 2f
+                                                    zoomScale = if (zoomScale > 1.25f) 1.0f else 2.2f
                                                 }
                                             )
                                         }
@@ -684,27 +915,14 @@ fun PresentationReaderScreen(
 private fun NativeDeckSlideCard(
     slideIndex: Int,
     isHidden: Boolean,
-    controller: DeckRenderController,
+    slideData: CachedDeckSlide?,
+    renderError: String?,
     slideWidth: Dp,
     slideHeight: Dp,
     onLinkClick: (DeckLinkTarget) -> Unit,
     onDoubleTap: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    var slideData by remember(controller, slideIndex) {
-        mutableStateOf(controller.peekCached(slideIndex, DECK_CARD_RENDER_WIDTH_PX))
-    }
-    var renderError by remember(controller, slideIndex) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(controller, slideIndex) {
-        if (slideData == null) {
-            val res = controller.getOrRenderSlide(slideIndex, DECK_CARD_RENDER_WIDTH_PX)
-            res.fold(
-                onSuccess = { slideData = it },
-                onFailure = { renderError = it.message ?: "Slide render failed" }
-            )
-        }
-    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(

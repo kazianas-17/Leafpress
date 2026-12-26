@@ -102,7 +102,10 @@ import com.example.domain.model.DocumentType
 import com.example.domain.model.RecentDocument
 import com.example.domain.model.RecentFilter
 import com.example.ui.components.AboutLeafpressSheet
+import com.example.ui.components.DocumentTypeGlyph
+import com.example.ui.components.DocumentTypeIcon
 import com.example.ui.components.LeafpressAboutFooter
+import com.example.ui.components.documentBadgeColorsFor
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -279,11 +282,17 @@ fun HomeScreen(
                             )
                         }
                         item {
-                            QuickToolChip(
-                                label = "Open Word",
-                                icon = Icons.Filled.Article,
+                            AssistChip(
                                 onClick = onPickDocx,
-                                tag = "home_chip_docx"
+                                label = { Text("Open Word", style = MaterialTheme.typography.labelLarge) },
+                                leadingIcon = {
+                                    DocumentTypeGlyph(
+                                        extension = "docx",
+                                        tint = documentBadgeColorsFor("docx").content,
+                                        size = 18.dp
+                                    )
+                                },
+                                modifier = Modifier.testTag("home_chip_docx")
                             )
                         }
                     }
@@ -369,7 +378,7 @@ fun HomeScreen(
                     fabMenuExpanded = false
                     onPickPdf()
                 },
-                icon = { Icon(Icons.Filled.PictureAsPdf, contentDescription = null) },
+                icon = { DocumentTypeGlyph(extension = "pdf", size = 22.dp) },
                 text = { Text(stringResource(R.string.fab_open_pdf), maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_pdf")
             )
@@ -378,7 +387,7 @@ fun HomeScreen(
                     fabMenuExpanded = false
                     onPickDocx()
                 },
-                icon = { Icon(Icons.Filled.Description, contentDescription = null) },
+                icon = { DocumentTypeGlyph(extension = "docx", size = 22.dp) },
                 text = { Text(stringResource(R.string.fab_open_docx), maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_docx")
             )
@@ -387,7 +396,7 @@ fun HomeScreen(
                     fabMenuExpanded = false
                     onPickSpreadsheet()
                 },
-                icon = { Icon(Icons.Filled.GridOn, contentDescription = null) },
+                icon = { DocumentTypeGlyph(extension = "xlsx", size = 22.dp) },
                 text = { Text(stringResource(R.string.fab_open_sheets), maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_sheets")
             )
@@ -396,7 +405,7 @@ fun HomeScreen(
                     fabMenuExpanded = false
                     onPickPresentation()
                 },
-                icon = { Icon(Icons.Filled.Slideshow, contentDescription = null) },
+                icon = { DocumentTypeGlyph(extension = "pptx", size = 22.dp) },
                 text = { Text(stringResource(R.string.fab_open_slides), maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_slides")
             )
@@ -405,7 +414,7 @@ fun HomeScreen(
                     fabMenuExpanded = false
                     onPickMultiFormat()
                 },
-                icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
+                icon = { DocumentTypeGlyph(extension = "epub", size = 22.dp) },
                 text = { Text("Open EPUB / MD / HTML / TXT", maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("fab_menu_open_multi")
             )
@@ -467,6 +476,7 @@ private fun ContinueReadingCard(
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Document Thumbnail Preview
+            val fallbackColors = documentBadgeColorsFor(document.type.toIconExtension(document.displayName))
             Box(
                 modifier = Modifier
                     .width(74.dp)
@@ -474,7 +484,7 @@ private fun ContinueReadingCard(
                     .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (thumbnail != null) Color.White
-                        else MaterialTheme.colorScheme.primaryContainer
+                        else fallbackColors.container
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -497,15 +507,10 @@ private fun ContinueReadingCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Icon(
-                        imageVector = when (document.type) {
-                            DocumentType.PDF -> Icons.Filled.PictureAsPdf
-                            DocumentType.EPUB -> Icons.AutoMirrored.Filled.MenuBook
-                            else -> Icons.Filled.Article
-                        },
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(32.dp)
+                    DocumentTypeGlyph(
+                        extension = document.type.toIconExtension(document.displayName),
+                        tint = fallbackColors.content,
+                        size = 36.dp
                     )
                 }
             }
@@ -638,16 +643,6 @@ private fun RecentDocumentCard(
 ) {
     val context = LocalContext.current
     val isPdf = doc.type == DocumentType.PDF
-    val badgeBg = when (doc.type) {
-        DocumentType.PDF -> MaterialTheme.colorScheme.secondaryContainer
-        DocumentType.EPUB -> MaterialTheme.colorScheme.tertiaryContainer
-        else -> MaterialTheme.colorScheme.primaryContainer
-    }
-    val badgeFg = when (doc.type) {
-        DocumentType.PDF -> MaterialTheme.colorScheme.onSecondaryContainer
-        DocumentType.EPUB -> MaterialTheme.colorScheme.onTertiaryContainer
-        else -> MaterialTheme.colorScheme.onPrimaryContainer
-    }
 
     Card(
         modifier = Modifier
@@ -665,24 +660,12 @@ private fun RecentDocumentCard(
                 .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(badgeBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = when (doc.type) {
-                        DocumentType.PDF -> Icons.Filled.PictureAsPdf
-                        DocumentType.EPUB -> Icons.AutoMirrored.Filled.MenuBook
-                        else -> Icons.Filled.Article
-                    },
-                    contentDescription = null,
-                    tint = badgeFg,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+            DocumentTypeIcon(
+                extension = doc.type.toIconExtension(doc.displayName),
+                badgeSize = 46.dp,
+                cornerRadius = 14.dp,
+                iconSize = 24.dp
+            )
 
             Spacer(Modifier.width(14.dp))
 
@@ -780,5 +763,33 @@ private fun EmptyRecentCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+private fun DocumentType.toIconExtension(displayName: String): String {
+    val fromName = displayName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+    if (fromName.isNotEmpty() && fromName != displayName.lowercase()) {
+        return fromName
+    }
+    return when (this) {
+        DocumentType.PDF -> "pdf"
+        DocumentType.EPUB -> "epub"
+        DocumentType.DOC -> "doc"
+        DocumentType.DOCX -> "docx"
+        DocumentType.RTF -> "rtf"
+        DocumentType.ODT -> "odt"
+        DocumentType.XLSX -> "xlsx"
+        DocumentType.XLS -> "xls"
+        DocumentType.XLSB -> "xlsb"
+        DocumentType.ODS -> "ods"
+        DocumentType.CSV -> "csv"
+        DocumentType.TSV -> "tsv"
+        DocumentType.PPTX -> "pptx"
+        DocumentType.PPT -> "ppt"
+        DocumentType.POTX -> "potx"
+        DocumentType.PPSX -> "ppsx"
+        DocumentType.MARKDOWN -> "md"
+        DocumentType.HTML -> "html"
+        DocumentType.TEXT -> "txt"
     }
 }
