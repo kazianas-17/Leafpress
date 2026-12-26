@@ -176,22 +176,25 @@ fn render_slide_to_png(
         let sh = pres.slide_size.height.max(1.0);
         let scale = (target_width_px.clamp(240, 2560) as f64 / sw).clamp(0.25, 4.0);
 
-        let mut opts = deckcraft_render::RenderOpts::default();
-        opts.scale = scale;
-        opts.edit = false;
-        opts.show_hidden = true;
+             let mut opts = deckcraft_render::RenderOpts::default();
+     opts.scale = scale;
+     opts.edit = false;
+     opts.show_hidden = true;
+     opts.threads = std::thread::available_parallelism()
+         .map(|n| n.get().clamp(1, 4) as u16)
+         .unwrap_or(2);
 
-        let img = deckcraft_render::render_slide(pres, idx, &opts);
-        let png = img.to_png();
-        if png.is_empty() {
-            return Err("DeckCraft returned an empty slide image.".into());
-        }
+     let img = deckcraft_render::render_slide(pres, idx, &opts);
+     let encoded = img.to_jpeg(90);
+     if encoded.is_empty() {
+         return Err("DeckCraft returned an empty slide image.".into());
+     }
 
-        if let Some(parent) = std::path::Path::new(output_png_path).parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        std::fs::write(output_png_path, &png)
-            .map_err(|e| format!("failed to write slide PNG: {e}"))?;
+     if let Some(parent) = std::path::Path::new(output_png_path).parent() {
+         let _ = std::fs::create_dir_all(parent);
+     }
+     std::fs::write(output_png_path, &encoded)
+         .map_err(|e| format!("failed to write slide image: {e}"))?;
 
         let slide_id_map: HashMap<u32, usize> = pres
             .slides
