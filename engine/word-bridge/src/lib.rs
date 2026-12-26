@@ -655,3 +655,1291 @@ pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeCompr
     let message = result.err().unwrap_or_default();
     to_jstring(&mut env, &message)
 }
+
+// ============================================================================
+// 5. PDF TOOLKIT (Passwords, N-Up, Watermark, Page Numbers via lopdf)
+// ============================================================================
+
+mod pdf_toolkit_phase1 {
+    use jni::JNIEnv;
+    use jni::objects::JString;
+    use jni::sys::jstring;
+    use lopdf::content::Content;
+    use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
+    use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
+    use serde_json::{Value, json};
+    use std::collections::{BTreeMap, HashMap};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    pub fn read_jstr(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
+        env.get_string(s)
+            .map(Into::into)
+            .map_err(|e| format!("invalid JNI string: {e}"))
+    }
+
+    pub fn to_jstr(env: &mut JNIEnv, s: &str) -> jstring {
+        env.new_string(s)
+            .expect("failed to allocate JNI return string")
+            .into_raw()
+    }
+
+    fn is_password_error(msg: &str) -> bool {
+        let lower = msg.to_ascii_lowercase();
+        lower.contains("decrypt")
+            || lower.contains("password")
+            || lower.contains("encrypt")
+            || lower.contains("auth")
+    }
+
+    fn load_doc(input_path: &str, password: &str) -> Result<Document, (bool, String)> {
+        if password.is_empty() {
+            match Document::load(input_path) {
+                Ok(doc) => {
+                    if doc.is_encrypted() {
+                        Err((true, "This PDF requires a password.".into()))
+                    } else {
+                        Ok(doc)
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("{e}");
+                    if is_password_error(&msg) {
+                        Err((true, "This PDF requires a password.".into()))
+                    } else {
+                        Err((false, format!("Failed to open PDF: {msg}")))
+                    }
+                }
+            }
+        } else {
+            match Document::load_with_password(input_path, password) {
+                Ok(mut doc) => {
+                    if doc.is_encrypted() {
+                        if let Err(e) = doc.decrypt(password) {
+                            return Err((true, format!("Incorrect password ({e}).")));
+                        }
+                    }
+                    Ok(doc)
+                }
+                Err(e) => {
+                    let msg = format!("{e}");
+                    if is_password_error(&msg) {
+                        Err((true, "Incorrect password.".into()))
+                    } else {
+                        Err((false, format!("Failed to open PDF: {msg}")))
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_doc(doc: &mut Document, output_path: &str) -> Result<(), String> {
+        if let Some(parent) = std::path::Path::new(output_path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        doc.save(output_path)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to save PDF: {e}"))
+    }
+
+    fn obj_as_f32(obj: &Object) -> Option<f32> {
+        match obj {
+            Object::Real(v) => Some(*v),
+            Object::Integer(v) => Some(*v as f32),
+            _ => None,
+        }
+    }
+
+    fn obj_as_bytes(obj: &Object) -> Option<&[u8]> {
+        match obj {
+            Object::String(b, _) => Some(b.as_slice()),
+            Object::Name(b) => Some(b.as_slice()),
+            _ => None,
+        }
+    }
+
+    fn parse_hex_color(hex: &str, default: (f32, f32, f32)) -> (f32, f32, f32) {
+        let s = hex.trim().trim_start_matches('#');
+        let s = if s.len() == 8 { &s[2..] } else { s };
+        if s.len() != 6 {
+            return default;
+        }
+        let r = u8::from_str_radix(&s[0..2], 16).ok();
+        let g = u8::from_str_radix(&s[2..4], 16).ok();
+        let b = u8::from_str_radix(&s[4..6], 16).ok();
+        match (r, g, b) {
+            (Some(r), Some(g), Some(b)) => (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0),
+            _ => default,
+        }
+    }
+
+    fn pdf_escape(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 8);
+        for ch in text.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '(' => out.push_str("\\("),
+                ')' => out.push_str("\\)"),
+                '\r' | '\n' => out.push(' '),
+                c if (c as u32) >= 32 && (c as u32) <= 126 => out.push(c),
+                _ => out.push('?'),
+            }
+        }
+        out
+    }
+
+    fn resolve_box_from_obj(doc: &Document, obj: &Object) -> Option<[f32; 4]> {
+        let resolved = match obj {
+            Object::Reference(id) => doc.objects.get(id)?,
+            other => other,
+        };
+        let arr = resolved.as_array().ok()?;
+        if arr.len() < 4 {
+            return None;
+        }
+        let x0 = obj_as_f32(&arr[0])?;
+        let y0 = obj_as_f32(&arr[1])?;
+        let x1 = obj_as_f32(&arr[2])?;
+        let y1 = obj_as_f32(&arr[3])?;
+        Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+    }
+
+    fn resolve_page_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
+        let mut cur = Some(page_id);
+        for _ in 0..32 {
+            let Some(id) = cur else { break };
+            let Ok(dict) = doc.get_dictionary(id) else {
+                break;
+            };
+            if let Ok(obj) = dict.get(b"CropBox") {
+                if let Some(b) = resolve_box_from_obj(doc, obj) {
+                    return b;
+                }
+            }
+            if let Ok(obj) = dict.get(b"MediaBox") {
+                if let Some(b) = resolve_box_from_obj(doc, obj) {
+                    return b;
+                }
+            }
+            cur = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+        }
+        [0.0, 0.0, 595.28, 841.89]
+    }
+
+    fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> i32 {
+        let mut cur = Some(page_id);
+        for _ in 0..32 {
+            let Some(id) = cur else { break };
+            let Ok(dict) = doc.get_dictionary(id) else {
+                break;
+            };
+            if let Ok(obj) = dict.get(b"Rotate") {
+                if let Some(v) = obj_as_f32(obj) {
+                    let r = (v as i32 % 360 + 360) % 360;
+                    return match r {
+                        90 | 180 | 270 => r,
+                        _ => 0,
+                    };
+                }
+            }
+            cur = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+        }
+        0
+    }
+
+    fn resolve_page_resources(doc: &Document, page_id: ObjectId) -> Dictionary {
+        let mut cur = Some(page_id);
+        for _ in 0..32 {
+            let Some(id) = cur else { break };
+            let Ok(dict) = doc.get_dictionary(id) else {
+                break;
+            };
+            if let Ok(res_obj) = dict.get(b"Resources") {
+                match res_obj {
+                    Object::Dictionary(d) => return d.clone(),
+                    Object::Reference(rid) => {
+                        if let Ok(d) = doc.get_dictionary(*rid) {
+                            return d.clone();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            cur = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+        }
+        Dictionary::new()
+    }
+
+    fn get_subdict_cloned(doc: &Document, parent: &Dictionary, key: &[u8]) -> Dictionary {
+        match parent.get(key) {
+            Ok(Object::Dictionary(d)) => d.clone(),
+            Ok(Object::Reference(rid)) => doc.get_dictionary(*rid).cloned().unwrap_or_default(),
+            _ => Dictionary::new(),
+        }
+    }
+
+    fn visual_to_page_cm(b: [f32; 4], rot: i32) -> (f32, f32, String) {
+        let (x0, y0, x1, y1) = (b[0], b[1], b[2], b[3]);
+        let bw = (x1 - x0).max(1.0);
+        let bh = (y1 - y0).max(1.0);
+        match rot {
+            90 => (bh, bw, format!("0 1 -1 0 {:.3} {:.3} cm\n", x1, y0)),
+            180 => (bw, bh, format!("-1 0 0 -1 {:.3} {:.3} cm\n", x1, y1)),
+            270 => (bh, bw, format!("0 -1 1 0 {:.3} {:.3} cm\n", x0, y1)),
+            _ => (bw, bh, format!("1 0 0 1 {:.3} {:.3} cm\n", x0, y0)),
+        }
+    }
+
+    fn ensure_trailer_id(doc: &mut Document, seed_path: &str) {
+        if doc.trailer.has(b"ID") {
+            return;
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0x5A17_BEEF);
+        let mut h: u64 = 0xcbf29ce484222325 ^ (nanos as u64);
+        for b in seed_path.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let mut id = Vec::with_capacity(16);
+        id.extend_from_slice(&h.to_le_bytes());
+        id.extend_from_slice(&(h.rotate_left(29) ^ (nanos >> 64) as u64).to_le_bytes());
+        doc.trailer.set(
+            "ID",
+            Object::Array(vec![
+                Object::String(id.clone(), StringFormat::Hexadecimal),
+                Object::String(id, StringFormat::Hexadecimal),
+            ]),
+        );
+    }
+
+    fn append_overlay_stream(
+        doc: &mut Document,
+        page_id: ObjectId,
+        overlay_bytes: Vec<u8>,
+        tag: &str,
+    ) -> Result<(), String> {
+        let mut overlay_dict = dictionary! {
+            "LeafpressTag" => Object::String(tag.as_bytes().to_vec(), StringFormat::Literal),
+        };
+        overlay_dict.set("Length", overlay_bytes.len() as i64);
+        let mut overlay_stream = Stream::new(overlay_dict, overlay_bytes);
+        let _ = overlay_stream.compress();
+        let overlay_id = doc.add_object(overlay_stream);
+
+        let existing_contents = doc
+            .get_dictionary(page_id)
+            .ok()
+            .and_then(|d| d.get(b"Contents").ok().cloned());
+
+        let new_array: Vec<Object> = match existing_contents {
+            None => vec![Object::Reference(overlay_id)],
+            Some(Object::Reference(cid)) => {
+                let q_id = doc.add_object(Stream::new(
+                    dictionary! { "LeafpressWrap" => Object::String(b"Start".to_vec(), StringFormat::Literal) },
+                    b"q\n".to_vec(),
+                ));
+                let cap_q_id = doc.add_object(Stream::new(
+                    dictionary! { "LeafpressWrap" => Object::String(b"End".to_vec(), StringFormat::Literal) },
+                    b"Q\n".to_vec(),
+                ));
+                vec![
+                    Object::Reference(q_id),
+                    Object::Reference(cid),
+                    Object::Reference(cap_q_id),
+                    Object::Reference(overlay_id),
+                ]
+            }
+            Some(Object::Array(mut arr)) => {
+                let already_wrapped = arr
+                    .first()
+                    .and_then(|o| o.as_reference().ok())
+                    .and_then(|id| doc.objects.get(&id))
+                    .and_then(|o| o.as_stream().ok())
+                    .and_then(|s| s.dict.get(b"LeafpressWrap").ok())
+                    .and_then(obj_as_bytes)
+                    == Some(b"Start");
+                if already_wrapped {
+                    arr.push(Object::Reference(overlay_id));
+                    arr
+                } else {
+                    let q_id = doc.add_object(Stream::new(
+                        dictionary! { "LeafpressWrap" => Object::String(b"Start".to_vec(), StringFormat::Literal) },
+                        b"q\n".to_vec(),
+                    ));
+                    let cap_q_id = doc.add_object(Stream::new(
+                        dictionary! { "LeafpressWrap" => Object::String(b"End".to_vec(), StringFormat::Literal) },
+                        b"Q\n".to_vec(),
+                    ));
+                    let mut wrapped = Vec::with_capacity(arr.len() + 3);
+                    wrapped.push(Object::Reference(q_id));
+                    wrapped.extend(arr);
+                    wrapped.push(Object::Reference(cap_q_id));
+                    wrapped.push(Object::Reference(overlay_id));
+                    wrapped
+                }
+            }
+            Some(_) => vec![Object::Reference(overlay_id)],
+        };
+
+        if let Some(Object::Dictionary(page_dict)) = doc.objects.get_mut(&page_id) {
+            page_dict.set("Contents", Object::Array(new_array));
+        }
+        Ok(())
+    }
+
+    fn embed_rgba_xobject(doc: &mut Document, rgba_path: &str) -> Result<(ObjectId, u32, u32), String> {
+        let data = std::fs::read(rgba_path)
+            .map_err(|e| format!("Failed to read RGBA image: {e}"))?;
+        if data.len() < 8 {
+            return Err("Invalid RGBA buffer header.".into());
+        }
+        let w = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        let h = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+        let pixel_count = (w as usize).saturating_mul(h as usize);
+        if w == 0 || h == 0 || data.len() < 8 + pixel_count * 4 {
+            return Err("Invalid RGBA dimensions or truncated buffer.".into());
+        }
+        let mut rgb = Vec::with_capacity(pixel_count * 3);
+        let mut alpha = Vec::with_capacity(pixel_count);
+        for px in data[8..8 + pixel_count * 4].chunks_exact(4) {
+            rgb.push(px[0]);
+            rgb.push(px[1]);
+            rgb.push(px[2]);
+            alpha.push(px[3]);
+        }
+
+        let mut smask_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => w as i64,
+                "Height" => h as i64,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            alpha,
+        );
+        let _ = smask_stream.compress();
+        let smask_id = doc.add_object(smask_stream);
+
+        let mut img_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => w as i64,
+                "Height" => h as i64,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "SMask" => Object::Reference(smask_id),
+            },
+            rgb,
+        );
+        let _ = img_stream.compress();
+        let img_id = doc.add_object(img_stream);
+        Ok((img_id, w, h))
+    }
+
+    fn add_extgstate_to_page(doc: &mut Document, page_id: ObjectId, gs_name: &str, alpha: f32) {
+        let gs_id = doc.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "ca" => alpha,
+            "CA" => alpha,
+        });
+        let mut res = resolve_page_resources(doc, page_id);
+        let mut gs_dict = get_subdict_cloned(doc, &res, b"ExtGState");
+        gs_dict.set(gs_name, Object::Reference(gs_id));
+        res.set("ExtGState", Object::Dictionary(gs_dict));
+        if let Some(Object::Dictionary(page_dict)) = doc.objects.get_mut(&page_id) {
+            page_dict.set("Resources", Object::Dictionary(res));
+        }
+    }
+
+    fn add_font_to_page(doc: &mut Document, page_id: ObjectId, font_key: &str, base_font: &str) {
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => base_font,
+            "Encoding" => "WinAnsiEncoding",
+        });
+        let mut res = resolve_page_resources(doc, page_id);
+        let mut font_dict = get_subdict_cloned(doc, &res, b"Font");
+        font_dict.set(font_key, Object::Reference(font_id));
+        res.set("Font", Object::Dictionary(font_dict));
+        if let Some(Object::Dictionary(page_dict)) = doc.objects.get_mut(&page_id) {
+            page_dict.set("Resources", Object::Dictionary(res));
+        }
+    }
+
+    fn add_xobject_to_page(doc: &mut Document, page_id: ObjectId, xobj_key: &str, xobj_id: ObjectId) {
+        let mut res = resolve_page_resources(doc, page_id);
+        let mut xobj_dict = get_subdict_cloned(doc, &res, b"XObject");
+        xobj_dict.set(xobj_key, Object::Reference(xobj_id));
+        res.set("XObject", Object::Dictionary(xobj_dict));
+        if let Some(Object::Dictionary(page_dict)) = doc.objects.get_mut(&page_id) {
+            page_dict.set("Resources", Object::Dictionary(res));
+        }
+    }
+
+    // ---- 1. CHECK ENCRYPTION ----
+    pub fn check_encryption(input_path: &str) -> Result<Value, String> {
+        match Document::load(input_path) {
+            Ok(doc) => {
+                if doc.is_encrypted() {
+                    Ok(json!({ "ok": true, "encrypted": true, "requiresPassword": true }))
+                } else if doc.was_encrypted() {
+                    Ok(json!({ "ok": true, "encrypted": true, "requiresPassword": false }))
+                } else {
+                    Ok(json!({ "ok": true, "encrypted": false, "requiresPassword": false }))
+                }
+            }
+            Err(e) => {
+                let msg = format!("{e}");
+                if is_password_error(&msg) {
+                    Ok(json!({ "ok": true, "encrypted": true, "requiresPassword": true }))
+                } else {
+                    Err(format!("Failed to inspect PDF: {msg}"))
+                }
+            }
+        }
+    }
+
+    // ---- 2. UNLOCK / REMOVE PASSWORD ----
+    pub fn unlock_pdf(input_path: &str, password: &str, output_path: &str) -> Result<Value, Value> {
+        let mut doc = load_doc(input_path, password).map_err(|(wrong_pw, msg)| {
+            json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
+        })?;
+        doc.trailer.remove(b"Encrypt");
+        let page_count = doc.get_pages().len();
+        save_doc(&mut doc, output_path).map_err(|e| {
+            json!({ "ok": false, "wrongPassword": false, "error": e })
+        })?;
+        Ok(json!({ "ok": true, "pageCount": page_count }))
+    }
+
+    // ---- 3. SET PASSWORD ----
+    pub fn set_password(input_path: &str, output_path: &str, opts: &Value) -> Result<Value, Value> {
+        let current_pw = opts.get("currentPassword").and_then(Value::as_str).unwrap_or("");
+        let user_pw = opts.get("userPassword").and_then(Value::as_str).unwrap_or("");
+        let owner_pw_raw = opts.get("ownerPassword").and_then(Value::as_str).unwrap_or("");
+        let owner_pw = if owner_pw_raw.is_empty() { user_pw } else { owner_pw_raw };
+
+        if user_pw.is_empty() && owner_pw.is_empty() {
+            return Err(json!({ "ok": false, "error": "Enter a password to protect this PDF." }));
+        }
+
+        let mut doc = load_doc(input_path, current_pw).map_err(|(wrong_pw, msg)| {
+            json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
+        })?;
+
+        let allow_print = opts.get("allowPrint").and_then(Value::as_bool).unwrap_or(true);
+        let allow_copy = opts.get("allowCopy").and_then(Value::as_bool).unwrap_or(true);
+        let allow_modify = opts.get("allowModify").and_then(Value::as_bool).unwrap_or(false);
+
+        let mut perms = Permissions::COPYABLE_FOR_ACCESSIBILITY;
+        if allow_print {
+            perms |= Permissions::PRINTABLE | Permissions::PRINTABLE_IN_HIGH_QUALITY;
+        }
+        if allow_copy {
+            perms |= Permissions::COPYABLE;
+        }
+        if allow_modify {
+            perms |= Permissions::MODIFIABLE
+                | Permissions::ANNOTABLE
+                | Permissions::FILLABLE
+                | Permissions::ASSEMBLABLE;
+        }
+
+        doc.trailer.remove(b"Encrypt");
+        if doc.version.as_str() < "1.4" {
+            doc.version = "1.5".to_string();
+        }
+        ensure_trailer_id(&mut doc, input_path);
+
+        let state = EncryptionState::try_from(EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: owner_pw,
+            user_password: user_pw,
+            key_length: 16,
+            permissions: perms,
+        })
+        .or_else(|_| {
+            EncryptionState::try_from(EncryptionVersion::V2 {
+                document: &doc,
+                owner_password: owner_pw,
+                user_password: user_pw,
+                key_length: 128,
+                permissions: perms,
+            })
+        })
+        .map_err(|e| json!({ "ok": false, "error": format!("Failed to initialize PDF encryption: {e:?}") }))?;
+
+        doc.encrypt(&state)
+            .map_err(|e| json!({ "ok": false, "error": format!("Failed to encrypt PDF: {e}") }))?;
+
+        let page_count = doc.get_pages().len();
+        save_doc(&mut doc, output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        Ok(json!({ "ok": true, "pageCount": page_count }))
+    }
+
+    // ---- 4. MULTI-PAGES PER SHEET (N-UP, 100% VECTOR FORM XOBJECTS) ----
+    fn copy_obj_recursive(
+        src: &Document,
+        dst: &mut Document,
+        obj: &Object,
+        map: &mut HashMap<ObjectId, ObjectId>,
+    ) -> Object {
+        match obj {
+            Object::Reference(old_id) => {
+                if let Some(&new_id) = map.get(old_id) {
+                    return Object::Reference(new_id);
+                }
+                let Some(target) = src.objects.get(old_id).cloned() else {
+                    return Object::Null;
+                };
+                let new_id = dst.new_object_id();
+                map.insert(*old_id, new_id);
+                let remapped = copy_obj_recursive(src, dst, &target, map);
+                dst.objects.insert(new_id, remapped);
+                Object::Reference(new_id)
+            }
+            Object::Array(arr) => Object::Array(
+                arr.iter()
+                    .map(|item| copy_obj_recursive(src, dst, item, map))
+                    .collect(),
+            ),
+            Object::Dictionary(dict) => {
+                let mut new_dict = Dictionary::new();
+                for (k, v) in dict.iter() {
+                    if k.as_slice() == b"Parent" {
+                        continue;
+                    }
+                    new_dict.set(k.clone(), copy_obj_recursive(src, dst, v, map));
+                }
+                Object::Dictionary(new_dict)
+            }
+            Object::Stream(st) => {
+                let mut new_dict = Dictionary::new();
+                for (k, v) in st.dict.iter() {
+                    if k.as_slice() == b"Parent" {
+                        continue;
+                    }
+                    new_dict.set(k.clone(), copy_obj_recursive(src, dst, v, map));
+                }
+                Object::Stream(Stream::new(new_dict, st.content.clone()))
+            }
+            primitive => primitive.clone(),
+        }
+    }
+
+    pub fn n_up_pdf(input_path: &str, output_path: &str, opts: &Value) -> Result<Value, Value> {
+        let password = opts.get("password").and_then(Value::as_str).unwrap_or("");
+        let src = load_doc(input_path, password).map_err(|(wrong_pw, msg)| {
+            json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
+        })?;
+
+        let pages_per_sheet = opts.get("pagesPerSheet").and_then(Value::as_u64).unwrap_or(2) as usize;
+        let landscape = opts.get("landscape").and_then(Value::as_bool).unwrap_or(pages_per_sheet == 2 || pages_per_sheet == 6);
+        let margin = opts.get("marginPt").and_then(Value::as_f64).unwrap_or(24.0).clamp(0.0, 100.0) as f32;
+        let gutter = opts.get("gutterPt").and_then(Value::as_f64).unwrap_or(12.0).clamp(0.0, 60.0) as f32;
+        let draw_border = opts.get("drawBorder").and_then(Value::as_bool).unwrap_or(true);
+
+        let (cols, rows): (usize, usize) = match (pages_per_sheet, landscape) {
+            (2, true) => (2, 1),
+            (2, false) => (1, 2),
+            (4, _) => (2, 2),
+            (6, true) => (3, 2),
+            (6, false) => (2, 3),
+            (9, _) => (3, 3),
+            _ => (2, 1),
+        };
+        let per_sheet = cols * rows;
+        let (sheet_w, sheet_h): (f32, f32) = if landscape { (841.89, 595.28) } else { (595.28, 841.89) };
+
+        let src_pages: BTreeMap<u32, ObjectId> = src.get_pages();
+        let src_page_ids: Vec<ObjectId> = src_pages.values().copied().collect();
+        if src_page_ids.is_empty() {
+            return Err(json!({ "ok": false, "error": "PDF has no pages." }));
+        }
+
+        let mut dst = Document::with_version("1.5");
+        let pages_id = dst.new_object_id();
+        let mut obj_map: HashMap<ObjectId, ObjectId> = HashMap::new();
+        let mut out_page_kids: Vec<Object> = Vec::new();
+
+        let cell_w = ((sheet_w - 2.0 * margin - (cols.saturating_sub(1) as f32) * gutter) / cols as f32).max(10.0);
+        let cell_h = ((sheet_h - 2.0 * margin - (rows.saturating_sub(1) as f32) * gutter) / rows as f32).max(10.0);
+
+        for chunk in src_page_ids.chunks(per_sheet) {
+            let mut xobjects = Dictionary::new();
+            let mut stream_ops = String::new();
+
+            for (slot, &src_pid) in chunk.iter().enumerate() {
+                let bbox = resolve_page_box(&src, src_pid);
+                let rot = resolve_page_rotate(&src, src_pid);
+                let raw_content = src.get_page_content(src_pid).unwrap_or_default();
+                let src_res = resolve_page_resources(&src, src_pid);
+                let copied_res = copy_obj_recursive(&src, &mut dst, &Object::Dictionary(src_res), &mut obj_map);
+
+                let mut form_stream = Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Form",
+                        "FormType" => 1,
+                        "BBox" => vec![
+                            Object::Real(bbox[0]),
+                            Object::Real(bbox[1]),
+                            Object::Real(bbox[2]),
+                            Object::Real(bbox[3]),
+                        ],
+                        "Resources" => copied_res,
+                    },
+                    raw_content,
+                );
+                let _ = form_stream.compress();
+                let xobj_id = dst.add_object(form_stream);
+                let xname = format!("P{slot}");
+                xobjects.set(xname.as_str(), Object::Reference(xobj_id));
+
+                let col = slot % cols;
+                let row = slot / cols;
+                let cx = margin + col as f32 * (cell_w + gutter);
+                let cy = sheet_h - margin - (row + 1) as f32 * cell_h - row as f32 * gutter;
+
+                let (x0, y0, x1, y1) = (bbox[0], bbox[1], bbox[2], bbox[3]);
+                let bw = (x1 - x0).max(1.0);
+                let bh = (y1 - y0).max(1.0);
+                let (vis_w, vis_h) = if rot == 90 || rot == 270 { (bh, bw) } else { (bw, bh) };
+                let s = (cell_w / vis_w).min(cell_h / vis_h);
+                let dw = vis_w * s;
+                let dh = vis_h * s;
+                let ox = cx + (cell_w - dw) * 0.5;
+                let oy = cy + (cell_h - dh) * 0.5;
+
+                let (a, b, c, d, e, f) = match rot {
+                    90 => (0.0, -s, s, 0.0, ox - y0 * s, oy + x1 * s),
+                    180 => (-s, 0.0, 0.0, -s, ox + x1 * s, oy + y1 * s),
+                    270 => (0.0, s, -s, 0.0, ox + y1 * s, oy - x0 * s),
+                    _ => (s, 0.0, 0.0, s, ox - x0 * s, oy - y0 * s),
+                };
+
+                stream_ops.push_str(&format!(
+                    "q\n{:.3} {:.3} {:.3} {:.3} re W n\n{:.6} {:.6} {:.6} {:.6} {:.3} {:.3} cm\n/{} Do\nQ\n",
+                    ox, oy, dw, dh, a, b, c, d, e, f, xname
+                ));
+
+                if draw_border {
+                    stream_ops.push_str(&format!(
+                        "q\n0.75 0.75 0.75 RG 0.6 w {:.3} {:.3} {:.3} {:.3} re S\nQ\n",
+                        ox, oy, dw, dh
+                    ));
+                }
+            }
+
+            let mut page_content = Stream::new(dictionary! {}, stream_ops.into_bytes());
+            let _ = page_content.compress();
+            let content_id = dst.add_object(page_content);
+
+            let page_id = dst.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference(pages_id),
+                "MediaBox" => vec![0.into(), 0.into(), Object::Real(sheet_w), Object::Real(sheet_h)],
+                "Resources" => dictionary! { "XObject" => Object::Dictionary(xobjects) },
+                "Contents" => Object::Reference(content_id),
+            });
+            out_page_kids.push(Object::Reference(page_id));
+        }
+
+        let out_count = out_page_kids.len();
+        dst.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => Object::Array(out_page_kids),
+                "Count" => out_count as i64,
+            }),
+        );
+        let catalog_id = dst.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        });
+        dst.trailer.set("Root", Object::Reference(catalog_id));
+
+        save_doc(&mut dst, output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        Ok(json!({ "ok": true, "inputPages": src_page_ids.len(), "outputPages": out_count }))
+    }
+
+    // ---- 5. ADD WATERMARK (VECTOR TEXT OR RGBA IMAGE/BANGLA STAMP) ----
+    pub fn add_watermark(input_path: &str, output_path: &str, opts: &Value) -> Result<Value, Value> {
+        let password = opts.get("password").and_then(Value::as_str).unwrap_or("");
+        let mut doc = load_doc(input_path, password).map_err(|(wrong_pw, msg)| {
+            json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
+        })?;
+
+        let text = opts.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        let rgba_path = opts.get("rgbaPath").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() && rgba_path.is_empty() {
+            return Err(json!({ "ok": false, "error": "Enter watermark text or pick an image." }));
+        }
+
+        let font_size = opts.get("fontSize").and_then(Value::as_f64).unwrap_or(48.0).clamp(8.0, 200.0) as f32;
+        let opacity = opts.get("opacity").and_then(Value::as_f64).unwrap_or(0.22).clamp(0.05, 1.0) as f32;
+        let rotation_deg = opts.get("rotationDeg").and_then(Value::as_f64).unwrap_or(45.0) as f32;
+        let color_hex = opts.get("colorHex").and_then(Value::as_str).unwrap_or("#666666");
+        let (cr, cg, cb) = parse_hex_color(color_hex, (0.4, 0.4, 0.4));
+        let tiled = opts.get("tiled").and_then(Value::as_bool).unwrap_or(false);
+        let position = opts.get("position").and_then(Value::as_str).unwrap_or("center");
+        let image_scale = opts.get("imageScale").and_then(Value::as_f64).unwrap_or(0.45).clamp(0.1, 0.95) as f32;
+
+        let rgba_xobj = if !rgba_path.is_empty() {
+            Some(embed_rgba_xobject(&mut doc, rgba_path).map_err(|e| json!({ "ok": false, "error": e }))?)
+        } else {
+            None
+        };
+
+        let rad = rotation_deg.to_radians();
+        let (cos_a, sin_a) = (rad.cos(), rad.sin());
+        let page_ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+
+        for &pid in &page_ids {
+            let bbox = resolve_page_box(&doc, pid);
+            let rot = resolve_page_rotate(&doc, pid);
+            let (vw, vh, base_cm) = visual_to_page_cm(bbox, rot);
+
+            add_extgstate_to_page(&mut doc, pid, "LPWMGS", opacity);
+            if let Some((img_id, _, _)) = rgba_xobj {
+                add_xobject_to_page(&mut doc, pid, "LPWMIMG", img_id);
+            } else {
+                add_font_to_page(&mut doc, pid, "LPWMF", "Helvetica-Bold");
+            }
+
+            let centers: Vec<(f32, f32)> = if tiled {
+                let mut pts = Vec::new();
+                for r in 0..3 {
+                    for c in 0..2 {
+                        pts.push((vw * (0.25 + c as f32 * 0.5), vh * (0.20 + r as f32 * 0.30)));
+                    }
+                }
+                pts
+            } else {
+                let pt = match position {
+                    "top_left" => (vw * 0.25, vh * 0.80),
+                    "top_right" => (vw * 0.75, vh * 0.80),
+                    "bottom_left" => (vw * 0.25, vh * 0.20),
+                    "bottom_right" => (vw * 0.75, vh * 0.20),
+                    _ => (vw * 0.50, vh * 0.50),
+                };
+                vec![pt]
+            };
+
+            let mut ops = String::new();
+            ops.push_str("/Artifact << /Type /Watermark /Subtype /Watermark >> BDC\n");
+            ops.push_str("q\n");
+            ops.push_str(&base_cm);
+            ops.push_str("/LPWMGS gs\n");
+
+            if let Some((_, iw, ih)) = rgba_xobj {
+                let aspect = iw as f32 / (ih.max(1) as f32);
+                let mut draw_w = vw * if tiled { (image_scale * 0.65).min(0.42) } else { image_scale };
+                let mut draw_h = draw_w / aspect.max(0.05);
+                let max_h = vh * if tiled { 0.28 } else { 0.70 };
+                if draw_h > max_h {
+                    draw_h = max_h;
+                    draw_w = draw_h * aspect;
+                }
+                for (cx, cy) in centers {
+                    ops.push_str(&format!(
+                        "q\n{:.5} {:.5} {:.5} {:.5} {:.3} {:.3} cm\n{:.3} 0 0 {:.3} {:.3} {:.3} cm\n/LPWMIMG Do\nQ\n",
+                        cos_a, sin_a, -sin_a, cos_a, cx, cy, draw_w, draw_h, -draw_w * 0.5, -draw_h * 0.5
+                    ));
+                }
+            } else {
+                let escaped = pdf_escape(text);
+                let eff_size = if tiled { (font_size * 0.72).max(12.0) } else { font_size };
+                let est_w = (text.chars().count() as f32) * eff_size * 0.56;
+                for (cx, cy) in centers {
+                    ops.push_str(&format!(
+                        "q\n{:.3} {:.3} {:.3} rg\n{:.5} {:.5} {:.5} {:.5} {:.3} {:.3} cm\nBT /LPWMF {:.2} Tf {:.3} {:.3} Td ({}) Tj ET\nQ\n",
+                        cr, cg, cb, cos_a, sin_a, -sin_a, cos_a, cx, cy, eff_size, -est_w * 0.5, -eff_size * 0.35, escaped
+                    ));
+                }
+            }
+
+            ops.push_str("Q\nEMC\n");
+            append_overlay_stream(&mut doc, pid, ops.into_bytes(), "Watermark")
+                .map_err(|e| json!({ "ok": false, "error": e }))?;
+        }
+
+        save_doc(&mut doc, output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        Ok(json!({ "ok": true, "pageCount": page_ids.len() }))
+    }
+
+    // ---- 6. REMOVE WATERMARK / PAGE NUMBERS ----
+    fn strip_marked_blocks(
+        doc: &mut Document,
+        page_id: ObjectId,
+        target_tag: &str,
+        artifact_type: &[u8],
+        strip_watermark_annots: bool,
+        aggressive_watermark: bool,
+    ) -> usize {
+        let mut removed = 0usize;
+
+        // 1) Remove Leafpress-tagged overlay streams directly (lossless, zero re-encoding of original content).
+        if let Ok(Object::Array(arr)) = doc
+            .get_dictionary(page_id)
+            .and_then(|d| d.get(b"Contents"))
+            .cloned()
+        {
+            let mut kept = Vec::with_capacity(arr.len());
+            for item in arr {
+                let is_target = item
+                    .as_reference()
+                    .ok()
+                    .and_then(|id| doc.objects.get(&id))
+                    .and_then(|o| o.as_stream().ok())
+                    .and_then(|s| s.dict.get(b"LeafpressTag").ok())
+                    .and_then(obj_as_bytes)
+                    == Some(target_tag.as_bytes());
+                if is_target {
+                    removed += 1;
+                } else {
+                    kept.push(item);
+                }
+            }
+            if removed > 0 {
+                if let Some(Object::Dictionary(page_dict)) = doc.objects.get_mut(&page_id) {
+                    page_dict.set("Contents", Object::Array(kept));
+                }
+            }
+        }
+
+        // 2) Remove PDF /Subtype /Watermark annotations if requested.
+        if strip_watermark_annots {
+            if let Ok(annots_obj) = doc
+                .get_dictionary(page_id)
+                .and_then(|d| d.get(b"Annots"))
+                .cloned()
+            {
+                let annots_arr = match annots_obj {
+                    Object::Array(a) => Some(a),
+                    Object::Reference(rid) => doc.objects.get(&rid).and_then(|o| o.as_array().ok()).cloned(),
+                    _ => None,
+                };
+                if let Some(arr) = annots_arr {
+                    let orig_len = arr.len();
+                    let kept: Vec<Object> = arr
+                        .into_iter()
+                        .filter(|item| {
+                            let dict = match item {
+                                Object::Reference(id) => doc.get_dictionary(*id).ok(),
+                                Object::Dictionary(d) => Some(d),
+                                _ => None,
+                            };
+                            let is_wm = dict
+                                .and_then(|d| d.get(b"Subtype").ok())
+                                .and_then(obj_as_bytes)
+                                == Some(b"Watermark");
+                            !is_wm
+                        })
+                        .collect();
+                    if kept.len() < orig_len {
+                        removed += orig_len - kept.len();
+                        if let Some(Object::Dictionary(page_dict)) = doc.objects.get_mut(&page_id) {
+                            page_dict.set("Annots", Object::Array(kept));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) Strip standard /Artifact << /Type /Watermark | /Pagination >> BDC ... EMC blocks from existing content.
+        if let Ok(bytes) = doc.get_page_content(page_id) {
+            if let Ok(content) = Content::decode(&bytes) {
+                let mut new_ops = Vec::with_capacity(content.operations.len());
+                let mut skip_depth: usize = 0;
+                let mut stripped_here = 0usize;
+
+                // Pre-scan low-opacity ExtGState names for aggressive third-party watermark cleanup.
+                let mut translucent_gs: Vec<Vec<u8>> = Vec::new();
+                if aggressive_watermark {
+                    let res = resolve_page_resources(doc, page_id);
+                    let gs_dict = get_subdict_cloned(doc, &res, b"ExtGState");
+                    for (name, val) in gs_dict.iter() {
+                        let d = match val {
+                            Object::Reference(id) => doc.get_dictionary(*id).ok(),
+                            Object::Dictionary(d) => Some(d),
+                            _ => None,
+                        };
+                        if let Some(gd) = d {
+                            let ca = gd.get(b"ca").ok().and_then(obj_as_f32).unwrap_or(1.0);
+                            if ca < 0.75 {
+                                translucent_gs.push(name.clone());
+                            }
+                        }
+                    }
+                }
+
+                let ops = content.operations;
+                let mut i = 0usize;
+                while i < ops.len() {
+                    let op = &ops[i];
+                    if skip_depth > 0 {
+                        if op.operator == "BMC" || op.operator == "BDC" {
+                            skip_depth += 1;
+                        } else if op.operator == "EMC" {
+                            skip_depth -= 1;
+                        }
+                        i += 1;
+                        continue;
+                    }
+
+                    if op.operator == "BDC" || op.operator == "BMC" {
+                        let tag_is_match = op
+                            .operands
+                            .first()
+                            .and_then(obj_as_bytes)
+                            .is_some_and(|t| t == b"Watermark" || t == artifact_type);
+                        let prop_is_match = op.operands.get(1).is_some_and(|prop| match prop {
+                            Object::Dictionary(d) => {
+                                d.get(b"Type").ok().and_then(obj_as_bytes) == Some(artifact_type)
+                                    || d.get(b"Subtype").ok().and_then(obj_as_bytes) == Some(artifact_type)
+                            }
+                            _ => false,
+                        });
+                        if tag_is_match || prop_is_match {
+                            skip_depth = 1;
+                            stripped_here += 1;
+                            i += 1;
+                            continue;
+                        }
+                    }
+
+                    // Aggressive fallback: strip self-contained `q ... Q` blocks that set translucent `gs` AND draw rotated/overlay content.
+                    if aggressive_watermark && op.operator == "q" {
+                        let mut depth = 1usize;
+                        let mut end = i + 1;
+                        let mut uses_translucent = false;
+                        let mut has_rotation = false;
+                        while end < ops.len() && depth > 0 {
+                            let cur = &ops[end];
+                            match cur.operator.as_str() {
+                                "q" => depth += 1,
+                                "Q" => depth -= 1,
+                                "gs" => {
+                                    if let Some(n) = cur.operands.first().and_then(obj_as_bytes) {
+                                        if translucent_gs.iter().any(|g| g.as_slice() == n) {
+                                            uses_translucent = true;
+                                        }
+                                    }
+                                }
+                                "cm" | "Tm" if cur.operands.len() >= 4 => {
+                                    let b = obj_as_f32(&cur.operands[1]).unwrap_or(0.0).abs();
+                                    let c = obj_as_f32(&cur.operands[2]).unwrap_or(0.0).abs();
+                                    if b > 0.05 && c > 0.05 {
+                                        has_rotation = true;
+                                    }
+                                }
+                                _ => {}
+                            }
+                            end += 1;
+                        }
+                        if depth == 0 && uses_translucent && has_rotation {
+                            stripped_here += 1;
+                            i = end;
+                            continue;
+                        }
+                    }
+
+                    new_ops.push(op.clone());
+                    i += 1;
+                }
+
+                if stripped_here > 0 {
+                    if let Ok(encoded) = (Content { operations: new_ops }).encode() {
+                        let _ = doc.change_page_content(page_id, encoded);
+                        removed += stripped_here;
+                    }
+                }
+            }
+        }
+
+        removed
+    }
+
+    pub fn remove_watermark(input_path: &str, output_path: &str, opts: &Value) -> Result<Value, Value> {
+        let password = opts.get("password").and_then(Value::as_str).unwrap_or("");
+        let aggressive = opts.get("aggressive").and_then(Value::as_bool).unwrap_or(false);
+        let mut doc = load_doc(input_path, password).map_err(|(wrong_pw, msg)| {
+            json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
+        })?;
+
+        let page_ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+        let mut total_removed = 0usize;
+        for pid in page_ids {
+            total_removed += strip_marked_blocks(&mut doc, pid, "Watermark", b"Watermark", true, aggressive);
+        }
+        save_doc(&mut doc, output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        Ok(json!({ "ok": true, "removedCount": total_removed }))
+    }
+
+    // ---- 7. ADD & REMOVE PAGE NUMBERS ----
+    pub fn add_page_numbers(input_path: &str, output_path: &str, opts: &Value) -> Result<Value, Value> {
+        let password = opts.get("password").and_then(Value::as_str).unwrap_or("");
+        let mut doc = load_doc(input_path, password).map_err(|(wrong_pw, msg)| {
+            json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
+        })?;
+
+        let position = opts.get("position").and_then(Value::as_str).unwrap_or("bottom_center");
+        let format_kind = opts.get("format").and_then(Value::as_str).unwrap_or("n_of_total");
+        let start_num = opts.get("startNumber").and_then(Value::as_i64).unwrap_or(1);
+        let skip_first = opts.get("skipFirstPage").and_then(Value::as_bool).unwrap_or(false);
+        let font_size = opts.get("fontSize").and_then(Value::as_f64).unwrap_or(11.0).clamp(6.0, 48.0) as f32;
+        let margin = opts.get("marginPt").and_then(Value::as_f64).unwrap_or(24.0).clamp(8.0, 100.0) as f32;
+        let color_hex = opts.get("colorHex").and_then(Value::as_str).unwrap_or("#333333");
+        let (cr, cg, cb) = parse_hex_color(color_hex, (0.2, 0.2, 0.2));
+
+        let page_ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+        let total_pages = page_ids.len() as i64;
+        let numbered_total = if skip_first { (total_pages - 1).max(1) } else { total_pages.max(1) };
+
+        for (idx, &pid) in page_ids.iter().enumerate() {
+            if skip_first && idx == 0 {
+                continue;
+            }
+            // Remove any prior Leafpress page number on this page so re-running replaces cleanly.
+            strip_marked_blocks(&mut doc, pid, "PageNumber", b"Pagination", false, false);
+
+            let display_num = start_num + (idx as i64) - if skip_first { 1 } else { 0 };
+            let display_total = start_num + numbered_total - 1;
+            let label = match format_kind {
+                "n" => format!("{display_num}"),
+                "page_n" => format!("Page {display_num}"),
+                "page_n_of_total" => format!("Page {display_num} of {display_total}"),
+                "dash_n" => format!("- {display_num} -"),
+                _ => format!("{display_num} / {display_total}"),
+            };
+
+            let bbox = resolve_page_box(&doc, pid);
+            let rot = resolve_page_rotate(&doc, pid);
+            let (vw, vh, base_cm) = visual_to_page_cm(bbox, rot);
+            add_font_to_page(&mut doc, pid, "LPPNF", "Helvetica");
+
+            let est_w = (label.chars().count() as f32) * font_size * 0.52;
+            let tx = match position {
+                "bottom_left" | "top_left" => margin,
+                "bottom_right" | "top_right" => (vw - margin - est_w).max(margin),
+                _ => ((vw - est_w) * 0.5).max(margin),
+            };
+            let ty = if position.starts_with("top_") {
+                (vh - margin - font_size).max(margin)
+            } else {
+                margin
+            };
+
+            let ops = format!(
+                "/Artifact << /Type /Pagination /Subtype /Footer >> BDC\nq\n{}{:.3} {:.3} {:.3} rg\nBT /LPPNF {:.2} Tf {:.3} {:.3} Td ({}) Tj ET\nQ\nEMC\n",
+                base_cm, cr, cg, cb, font_size, tx, ty, pdf_escape(&label)
+            );
+            append_overlay_stream(&mut doc, pid, ops.into_bytes(), "PageNumber")
+                .map_err(|e| json!({ "ok": false, "error": e }))?;
+        }
+
+        save_doc(&mut doc, output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        Ok(json!({ "ok": true, "pageCount": page_ids.len() }))
+    }
+
+    pub fn remove_page_numbers(input_path: &str, output_path: &str, opts: &Value) -> Result<Value, Value> {
+        let password = opts.get("password").and_then(Value::as_str).unwrap_or("");
+        let mut doc = load_doc(input_path, password).map_err(|(wrong_pw, msg)| {
+            json!({ "ok": false, "wrongPassword": wrong_pw, "error": msg })
+        })?;
+
+        let page_ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+        let mut total_removed = 0usize;
+        for pid in page_ids {
+            total_removed += strip_marked_blocks(&mut doc, pid, "PageNumber", b"Pagination", false, false);
+        }
+        save_doc(&mut doc, output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        Ok(json!({ "ok": true, "removedCount": total_removed }))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeCheckPdfEncryption(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+) -> jstring {
+    let payload = match pdf_toolkit_phase1::read_jstr(&mut env, &input_path) {
+        Ok(path) => match std::panic::catch_unwind(AssertUnwindSafe(|| {
+            pdf_toolkit_phase1::check_encryption(&path)
+        })) {
+            Ok(Ok(v)) => v.to_string(),
+            Ok(Err(e)) => json!({ "ok": false, "error": e }).to_string(),
+            Err(_) => json!({ "ok": false, "error": "native panic checking PDF encryption" }).to_string(),
+        },
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeUnlockPdf(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    password: JString,
+    output_path: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let pw = pdf_toolkit_phase1::read_jstr(&mut env, &password).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::unlock_pdf(&inp, &pw, &out)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic unlocking PDF" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeSetPdfPassword(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    options_json: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let raw_opts = pdf_toolkit_phase1::read_jstr(&mut env, &options_json).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let opts: Value = serde_json::from_str(&raw_opts).unwrap_or_else(|_| json!({}));
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::set_password(&inp, &out, &opts)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic encrypting PDF" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeRemovePdfPassword(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    password: JString,
+    output_path: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let pw = pdf_toolkit_phase1::read_jstr(&mut env, &password).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::unlock_pdf(&inp, &pw, &out)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic removing PDF password" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeNUpPdf(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    options_json: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let raw_opts = pdf_toolkit_phase1::read_jstr(&mut env, &options_json).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let opts: Value = serde_json::from_str(&raw_opts).unwrap_or_else(|_| json!({}));
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::n_up_pdf(&inp, &out, &opts)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic creating N-Up PDF" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeAddWatermark(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    options_json: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let raw_opts = pdf_toolkit_phase1::read_jstr(&mut env, &options_json).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let opts: Value = serde_json::from_str(&raw_opts).unwrap_or_else(|_| json!({}));
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::add_watermark(&inp, &out, &opts)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic adding watermark" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeRemoveWatermark(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    options_json: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let raw_opts = pdf_toolkit_phase1::read_jstr(&mut env, &options_json).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let opts: Value = serde_json::from_str(&raw_opts).unwrap_or_else(|_| json!({}));
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::remove_watermark(&inp, &out, &opts)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic removing watermark" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeAddPageNumbers(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    options_json: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let raw_opts = pdf_toolkit_phase1::read_jstr(&mut env, &options_json).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let opts: Value = serde_json::from_str(&raw_opts).unwrap_or_else(|_| json!({}));
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::add_page_numbers(&inp, &out, &opts)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic adding page numbers" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeRemovePageNumbers(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    options_json: JString,
+) -> jstring {
+    let res: Result<Value, Value> = (|| {
+        let inp = pdf_toolkit_phase1::read_jstr(&mut env, &input_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let out = pdf_toolkit_phase1::read_jstr(&mut env, &output_path).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let raw_opts = pdf_toolkit_phase1::read_jstr(&mut env, &options_json).map_err(|e| json!({ "ok": false, "error": e }))?;
+        let opts: Value = serde_json::from_str(&raw_opts).unwrap_or_else(|_| json!({}));
+        std::panic::catch_unwind(AssertUnwindSafe(|| pdf_toolkit_phase1::remove_page_numbers(&inp, &out, &opts)))
+            .map_err(|_| json!({ "ok": false, "error": "native panic removing page numbers" }))?
+    })();
+    let payload = match res { Ok(v) | Err(v) => v.to_string() };
+    pdf_toolkit_phase1::to_jstr(&mut env, &payload)
+}
+
