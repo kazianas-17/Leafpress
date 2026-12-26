@@ -9,6 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 jni = "0.21"
-lopdf = "0.48"
+lopdf = { version = "0.48", default-features = false }
 serde_json = { workspace = true }
 wordcraft-engine = { path = "../../crates/engine" }
