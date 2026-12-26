@@ -83,10 +83,14 @@ import com.example.ui.settings.AppearanceSettingsScreen
 import com.example.ui.spreadsheet.SpreadsheetReaderScreen
 import com.example.ui.tools.CombineScreen
 import com.example.ui.tools.CompressScreen
+import com.example.ui.tools.LockUnlockPdfScreen
 import com.example.ui.tools.MergeScreen
+import com.example.ui.tools.NUpPdfScreen
+import com.example.ui.tools.PageNumbersPdfScreen
 import com.example.ui.tools.SplitScreen
 import com.example.ui.tools.ToolsHubScreen
 import com.example.ui.tools.ToolsViewModel
+import com.example.ui.tools.WatermarkPdfScreen
 import kotlinx.serialization.Serializable
 
 data class IncomingDocumentLaunch(
@@ -172,6 +176,30 @@ data class PresentationReaderRoute(
     val docTypeName: String = DocumentType.PPTX.name
 )
 
+@Serializable
+data class NUpRoute(
+    val uriString: String,
+    val displayName: String
+)
+
+@Serializable
+data class WatermarkRoute(
+    val uriString: String,
+    val displayName: String
+)
+
+@Serializable
+data class PageNumbersRoute(
+    val uriString: String,
+    val displayName: String
+)
+
+@Serializable
+data class LockUnlockRoute(
+    val uriString: String,
+    val displayName: String
+)
+
 private enum class HubDestination(
     val tabIndex: Int,
     val labelRes: Int,
@@ -205,7 +233,11 @@ private enum class HubDestination(
 private enum class PendingPdfPickerAction {
     OPEN_VIEWER,
     OPEN_ORGANIZE,
-    OPEN_CROP
+    OPEN_CROP,
+    OPEN_NUP,
+    OPEN_WATERMARK,
+    OPEN_PAGE_NUMBERS,
+    OPEN_LOCK_UNLOCK
 }
 
 private val WORD_MIME_TYPES = arrayOf(
@@ -371,6 +403,18 @@ fun LeafpressApp(
                     PendingPdfPickerAction.OPEN_CROP -> navController.navigate(
                         CropRoute(doc.uriString, doc.displayName, 0)
                     )
+                    PendingPdfPickerAction.OPEN_NUP -> navController.navigate(
+                        NUpRoute(doc.uriString, doc.displayName)
+                    )
+                    PendingPdfPickerAction.OPEN_WATERMARK -> navController.navigate(
+                        WatermarkRoute(doc.uriString, doc.displayName)
+                    )
+                    PendingPdfPickerAction.OPEN_PAGE_NUMBERS -> navController.navigate(
+                        PageNumbersRoute(doc.uriString, doc.displayName)
+                    )
+                    PendingPdfPickerAction.OPEN_LOCK_UNLOCK -> navController.navigate(
+                        LockUnlockRoute(doc.uriString, doc.displayName)
+                    )
                 }
             }
         }
@@ -408,22 +452,21 @@ fun LeafpressApp(
         }
     }
 
-    val launchQuickOrganize: () -> Unit = {
+    val launchPdfToolPicker: (PendingPdfPickerAction) -> Unit = { action ->
         if (recentPdfs.isNotEmpty()) {
-            pendingPdfSheetAction = PendingPdfPickerAction.OPEN_ORGANIZE
+            pendingPdfSheetAction = action
         } else {
-            pendingPickerAction = PendingPdfPickerAction.OPEN_ORGANIZE
+            pendingPickerAction = action
             pickPdfLauncher.launch(arrayOf("application/pdf"))
         }
     }
 
+    val launchQuickOrganize: () -> Unit = {
+        launchPdfToolPicker(PendingPdfPickerAction.OPEN_ORGANIZE)
+    }
+
     val launchQuickCrop: () -> Unit = {
-        if (recentPdfs.isNotEmpty()) {
-            pendingPdfSheetAction = PendingPdfPickerAction.OPEN_CROP
-        } else {
-            pendingPickerAction = PendingPdfPickerAction.OPEN_CROP
-            pickPdfLauncher.launch(arrayOf("application/pdf"))
-        }
+        launchPdfToolPicker(PendingPdfPickerAction.OPEN_CROP)
     }
 
     // Handle direct hand-off from QuickPreviewActivity -> "Open in Leafpress"
@@ -633,7 +676,11 @@ fun LeafpressApp(
                                         onOpenOrganize = launchQuickOrganize,
                                         onOpenCrop = launchQuickCrop,
                                         onOpenCombine = { navController.navigate(CombineRoute) },
-                                        onOpenCompress = { navController.navigate(CompressRoute) }
+                                        onOpenCompress = { navController.navigate(CompressRoute) },
+                                        onOpenNUp = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_NUP) },
+                                        onOpenWatermark = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_WATERMARK) },
+                                        onOpenPageNumbers = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_PAGE_NUMBERS) },
+                                        onOpenLockUnlock = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_LOCK_UNLOCK) }
                                     )
                                 }
                             }
@@ -688,6 +735,50 @@ fun LeafpressApp(
                         uiState = toolsUiState,
                         recentPdfs = recentPdfs,
                         viewModel = toolsViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
+                composable<NUpRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<NUpRoute>()
+                    NUpPdfScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        repository = container.documentRepository,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
+                composable<WatermarkRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<WatermarkRoute>()
+                    WatermarkPdfScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        repository = container.documentRepository,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
+                composable<PageNumbersRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<PageNumbersRoute>()
+                    PageNumbersPdfScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        repository = container.documentRepository,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
+                composable<LockUnlockRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<LockUnlockRoute>()
+                    LockUnlockPdfScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        repository = container.documentRepository,
                         onBack = { navController.popBackStack() },
                         onOpenDocument = openDocument
                     )
@@ -963,9 +1054,17 @@ fun LeafpressApp(
 
         val activeSheetAction = pendingPdfSheetAction
         if (activeSheetAction != null) {
-            val isOrganize = activeSheetAction == PendingPdfPickerAction.OPEN_ORGANIZE
+            val sheetTitle = when (activeSheetAction) {
+                PendingPdfPickerAction.OPEN_ORGANIZE -> "Select a PDF to Organize"
+                PendingPdfPickerAction.OPEN_CROP -> "Select a PDF to Crop"
+                PendingPdfPickerAction.OPEN_NUP -> "Select a PDF for Pages Per Sheet"
+                PendingPdfPickerAction.OPEN_WATERMARK -> "Select a PDF to Watermark"
+                PendingPdfPickerAction.OPEN_PAGE_NUMBERS -> "Select a PDF for Page Numbers"
+                PendingPdfPickerAction.OPEN_LOCK_UNLOCK -> "Select a PDF to Lock or Unlock"
+                PendingPdfPickerAction.OPEN_VIEWER -> "Select a PDF"
+            }
             SelectPdfBottomSheet(
-                title = if (isOrganize) "Select a PDF to Organize" else "Select a PDF to Crop",
+                title = sheetTitle,
                 recentPdfs = recentPdfs,
                 onBrowseStorage = {
                     pendingPdfSheetAction = null
@@ -974,10 +1073,21 @@ fun LeafpressApp(
                 },
                 onSelectPdf = { pdf ->
                     pendingPdfSheetAction = null
-                    if (isOrganize) {
-                        navController.navigate(PageOrganizerRoute(pdf.uriString, pdf.displayName))
-                    } else {
-                        navController.navigate(CropRoute(pdf.uriString, pdf.displayName, 0))
+                    when (activeSheetAction) {
+                        PendingPdfPickerAction.OPEN_ORGANIZE ->
+                            navController.navigate(PageOrganizerRoute(pdf.uriString, pdf.displayName))
+                        PendingPdfPickerAction.OPEN_CROP ->
+                            navController.navigate(CropRoute(pdf.uriString, pdf.displayName, 0))
+                        PendingPdfPickerAction.OPEN_NUP ->
+                            navController.navigate(NUpRoute(pdf.uriString, pdf.displayName))
+                        PendingPdfPickerAction.OPEN_WATERMARK ->
+                            navController.navigate(WatermarkRoute(pdf.uriString, pdf.displayName))
+                        PendingPdfPickerAction.OPEN_PAGE_NUMBERS ->
+                            navController.navigate(PageNumbersRoute(pdf.uriString, pdf.displayName))
+                        PendingPdfPickerAction.OPEN_LOCK_UNLOCK ->
+                            navController.navigate(LockUnlockRoute(pdf.uriString, pdf.displayName))
+                        PendingPdfPickerAction.OPEN_VIEWER ->
+                            openDocument(pdf)
                     }
                 },
                 onDismiss = { pendingPdfSheetAction = null }

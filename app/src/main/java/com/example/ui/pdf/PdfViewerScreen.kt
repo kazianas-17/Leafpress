@@ -101,6 +101,7 @@ import com.example.domain.model.StrokeAnnotation
 import com.example.domain.model.TextNoteAnnotation
 import com.example.ui.components.DocumentTopBar
 import com.example.ui.components.ExternalLinkConfirmSheet
+import com.example.ui.components.PdfPasswordPromptDialog
 import com.example.ui.components.SaveSplitButton
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.ZoomablePdfViewer
@@ -206,6 +207,16 @@ fun PdfViewerScreen(
                 uiState.isLoading -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
+                uiState.requiresPassword && uiState.pages.isEmpty() -> {
+                    Text(
+                        text = "This PDF is password protected.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp)
+                    )
+                }
                 uiState.pages.isEmpty() -> {
                     Text(
                         text = uiState.errorMessage ?: "Could not render PDF pages.",
@@ -263,7 +274,7 @@ fun PdfViewerScreen(
                         pagePillTestTag = "pdf_page_indicator_pill",
                         onCurrentPageChanged = { viewModel.updateCurrentPage(it) },
                         onLoadPageLinks = if (!uiState.isEditMode) {
-                            { pageIdx -> linkCache.getPageLinks(uiState.uriString, pageIdx) }
+                            { pageIdx -> linkCache.getPageLinks(uiState.effectiveRenderUriString, pageIdx) }
                         } else null,
                         onExternalLinkClick = { url -> pendingExternalUrl = url },
                         onInternalPageJump = { targetPage, prevPage ->
@@ -556,6 +567,16 @@ fun PdfViewerScreen(
         url = pendingExternalUrl,
         onDismiss = { pendingExternalUrl = null }
     )
+
+    if (uiState.requiresPassword) {
+        PdfPasswordPromptDialog(
+            documentName = uiState.displayName,
+            isUnlocking = uiState.isUnlocking,
+            errorMessage = uiState.passwordError,
+            onUnlock = { pwd -> viewModel.submitPassword(pwd) },
+            onCancel = onBack
+        )
+    }
 }
 
 @Composable

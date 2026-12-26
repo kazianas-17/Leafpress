@@ -18,11 +18,13 @@ import com.example.domain.model.StrokeAnnotation
 import com.example.domain.model.TextNoteAnnotation
 import com.example.ui.theme.HighlightYellow
 import com.example.ui.theme.InkCrimson
+import com.leafpress.app.engine.PdfNativeBridge
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class PdfViewerUiState(
     val docKey: String = "",
@@ -45,8 +47,16 @@ data class PdfViewerUiState(
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val statusMessage: String? = null,
-    val errorMessage: String? = null
-)
+    val errorMessage: String? = null,
+    val renderUriString: String = "",
+    val requiresPassword: Boolean = false,
+    val isUnlocking: Boolean = false,
+    val passwordError: String? = null,
+    val activePassword: String = ""
+) {
+    val effectiveRenderUriString: String
+        get() = renderUriString.ifBlank { uriString }
+}
 
 class PdfViewerViewModel(
     private val initialUriString: String,
@@ -59,12 +69,15 @@ class PdfViewerViewModel(
     private val docKey = initialUriString.hashCode().toString()
     private val undoStack = ArrayDeque<DocumentAnnotations>()
     private val redoStack = ArrayDeque<DocumentAnnotations>()
+    private var encryptedTempFile: File? = null
+    private var unlockedTempFile: File? = null
 
     private val _uiState = MutableStateFlow(
         PdfViewerUiState(
             docKey = docKey,
             uriString = initialUriString,
-            displayName = initialDisplayName
+            displayName = initialDisplayName,
+            renderUriString = initialUriString
         )
     )
     val uiState: StateFlow<PdfViewerUiState> = _uiState.asStateFlow()
@@ -79,21 +92,58 @@ class PdfViewerViewModel(
         forceClearCache: Boolean = true
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    errorMessage = null,
+                    requiresPassword = false,
+                    passwordError = null
+                )
+            }
             try {
                 if (forceClearCache) {
                     renderEngine.evictDocument(docKey)
                 }
                 val pages = renderEngine.loadDocumentMetadata(newUriString)
+                if (pages.isEmpty()) {
+                    // Check whether the PDF is password-protected via PdfRenderer SecurityException or native bridge
+                    val tempFile = encryptedTempFile?.takeIf { it.exists() }
+                        ?: renderEngine.copyUriToTempPdf(newUriString, prefix = "enc_")?.also {
+                            encryptedTempFile = it
+                        }
+                    val needsPasswordNative = if (tempFile != null && PdfNativeBridge.isAvailable) {
+                        PdfNativeBridge.checkPdfEncryption(tempFile).requiresPassword
+                    } else {
+                        false
+                    }
+                    val needsPasswordRenderer = renderEngine.isPdfPasswordProtected(newUriString)
+
+                    if (needsPasswordNative || needsPasswordRenderer) {
+                        _uiState.update { state ->
+                            state.copy(
+                                uriString = newUriString,
+                                displayName = newDisplayName,
+                                isLoading = false,
+                                requiresPassword = true,
+                                passwordError = null
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
                 val nextVersion = if (forceClearCache) _uiState.value.documentVersion + 1 else _uiState.value.documentVersion
                 _uiState.update { state ->
                     state.copy(
                         uriString = newUriString,
+                        renderUriString = newUriString,
                         displayName = newDisplayName,
                         pages = pages,
                         documentVersion = nextVersion,
                         currentPageIndex = state.currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
-                        isLoading = false
+                        isLoading = false,
+                        requiresPassword = false,
+                        passwordError = null
                     )
                 }
             } catch (e: Exception) {
@@ -107,10 +157,96 @@ class PdfViewerViewModel(
         }
     }
 
+    fun submitPassword(password: String) {
+        if (password.isEmpty() || _uiState.value.isUnlocking) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUnlocking = true, passwordError = null) }
+            try {
+                if (!PdfNativeBridge.isAvailable) {
+                    _uiState.update {
+                        it.copy(
+                            isUnlocking = false,
+                            passwordError = "Native PDF engine is not bundled in this build."
+                        )
+                    }
+                    return@launch
+                }
+                val encFile = encryptedTempFile?.takeIf { it.exists() }
+                    ?: renderEngine.copyUriToTempPdf(_uiState.value.uriString, prefix = "enc_")?.also {
+                        encryptedTempFile = it
+                    }
+                if (encFile == null) {
+                    _uiState.update {
+                        it.copy(
+                            isUnlocking = false,
+                            passwordError = "Could not read encrypted PDF file."
+                        )
+                    }
+                    return@launch
+                }
+
+                val outFile = File.createTempFile("unlocked_", ".pdf", renderEngine.unlockedTempDir())
+                val unlockResult = PdfNativeBridge.unlockPdf(encFile, password, outFile)
+                if (!unlockResult.ok) {
+                    outFile.delete()
+                    val msg = if (unlockResult.wrongPassword) {
+                        "Incorrect password. Try again."
+                    } else {
+                        unlockResult.error ?: "Unable to unlock PDF."
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isUnlocking = false,
+                            passwordError = msg
+                        )
+                    }
+                    return@launch
+                }
+
+                unlockedTempFile?.delete()
+                unlockedTempFile = outFile
+                val unlockedUri = Uri.fromFile(outFile).toString()
+                renderEngine.evictDocument(docKey)
+                val pages = renderEngine.loadDocumentMetadata(unlockedUri)
+                if (pages.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isUnlocking = false,
+                            passwordError = "Unlocked PDF could not be rendered."
+                        )
+                    }
+                    return@launch
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        renderUriString = unlockedUri,
+                        pages = pages,
+                        documentVersion = state.documentVersion + 1,
+                        currentPageIndex = state.currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
+                        isLoading = false,
+                        isUnlocking = false,
+                        requiresPassword = false,
+                        passwordError = null,
+                        errorMessage = null,
+                        activePassword = password
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isUnlocking = false,
+                        passwordError = e.message ?: "Incorrect password. Try again."
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? {
         val state = _uiState.value
         return renderEngine.renderPage(
-            uriString = state.uriString,
+            uriString = state.effectiveRenderUriString,
             docKey = state.docKey,
             docVersion = state.documentVersion,
             pageIndex = pageIndex,
@@ -127,7 +263,7 @@ class PdfViewerViewModel(
     ): com.example.data.pdf.PdfViewportTile? {
         val state = _uiState.value
         return renderEngine.renderViewportTile(
-            uriString = state.uriString,
+            uriString = state.effectiveRenderUriString,
             pageIndex = pageIndex,
             tilePageRect = tilePageRect,
             tileScale = tileScale,
@@ -145,7 +281,7 @@ class PdfViewerViewModel(
         if (state.pages.size <= 1) return
         renderEngine.prefetchAdjacentPages(
             scope = viewModelScope,
-            uriString = state.uriString,
+            uriString = state.effectiveRenderUriString,
             docKey = state.docKey,
             docVersion = state.documentVersion,
             currentPage = currentPage,
@@ -158,8 +294,17 @@ class PdfViewerViewModel(
         renderEngine.cancelPrefetch()
     }
 
+    private fun cleanupTempFiles() {
+        runCatching { unlockedTempFile?.delete() }
+        unlockedTempFile = null
+        runCatching { encryptedTempFile?.delete() }
+        encryptedTempFile = null
+    }
+
     override fun onCleared() {
         renderEngine.cancelPrefetch()
+        renderEngine.evictDocument(docKey)
+        cleanupTempFiles()
         super.onCleared()
     }
 

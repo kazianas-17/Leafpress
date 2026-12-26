@@ -40,6 +40,14 @@
     <string name="fab_combine_images">Combine Images &amp; PDFs</string>
     <string name="action_compress">Compress PDF</string>
     <string name="action_compress_sub">Shrink PDF size</string>
+    <string name="action_nup">Pages Per Sheet</string>
+    <string name="action_nup_sub">2, 4, 6 or 9-up</string>
+    <string name="action_watermark">Watermark</string>
+    <string name="action_watermark_sub">Add or remove</string>
+    <string name="action_page_numbers">Page Numbers</string>
+    <string name="action_page_numbers_sub">Add or remove</string>
+    <string name="action_lock_unlock">Lock &amp; Unlock</string>
+    <string name="action_lock_unlock_sub">Set or remove password</string>
 
     <!-- Document Actions & Dialogs -->
     <string name="cd_back">Navigate back</string>

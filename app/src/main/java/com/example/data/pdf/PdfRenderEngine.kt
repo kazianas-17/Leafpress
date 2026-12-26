@@ -343,6 +343,76 @@ class PdfRenderEngine(private val context: Context) : Closeable {
     }
 
     /**
+     * Private directory inside app `cacheDir` holding temporary copies of encrypted/unlocked PDFs
+     * during active viewing sessions. Cleaned up automatically when the viewer closes.
+     */
+    fun unlockedTempDir(): File = File(context.cacheDir, "pdf_unlocked_tmp").apply { mkdirs() }
+
+    /**
+     * Copies a readable `content://` or `file://` URI into a private temp file inside app cacheDir
+     * so native encryption checks and unlocking can run against a filesystem path.
+     */
+    suspend fun copyUriToTempPdf(uriString: String, prefix: String = "enc_"): File? =
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val uri = Uri.parse(uriString)
+                val outFile = File.createTempFile(prefix, ".pdf", unlockedTempDir())
+                val inputStream = if (uri.scheme == "file" || uri.scheme == null) {
+                    val f = File(uri.path ?: uriString)
+                    if (!f.exists()) {
+                        outFile.delete()
+                        return@runCatching null
+                    }
+                    f.inputStream()
+                } else {
+                    context.contentResolver.openInputStream(uri) ?: run {
+                        outFile.delete()
+                        return@runCatching null
+                    }
+                }
+                inputStream.use { input ->
+                    outFile.outputStream().use { out ->
+                        input.copyTo(out)
+                        out.flush()
+                    }
+                }
+                if (outFile.length() == 0L) {
+                    outFile.delete()
+                    null
+                } else {
+                    outFile
+                }
+            }.getOrNull()
+        }
+
+    /**
+     * Checks whether [PdfRenderer] throws [SecurityException] when opening [uriString].
+     */
+    suspend fun isPdfPasswordProtected(uriString: String): Boolean = withContext(renderDispatcher) {
+        renderMutex.withLock {
+            val pfd = openParcelFileDescriptor(uriString) ?: return@withLock false
+            var renderer: PdfRenderer? = null
+            try {
+                renderer = PdfRenderer(pfd)
+                false
+            } catch (_: SecurityException) {
+                true
+            } catch (_: Exception) {
+                false
+            } finally {
+                try {
+                    renderer?.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    pfd.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /**
      * Renders a screen-width base page bitmap (ARGB_8888) and caches it in the memory-aware LruCache.
      */
     suspend fun renderPage(

@@ -18,10 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -61,6 +65,10 @@ fun ToolsHubScreen(
     onOpenCrop: () -> Unit,
     onOpenCombine: () -> Unit,
     onOpenCompress: () -> Unit,
+    onOpenNUp: () -> Unit = {},
+    onOpenWatermark: () -> Unit = {},
+    onOpenPageNumbers: () -> Unit = {},
+    onOpenLockUnlock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
@@ -182,6 +190,66 @@ fun ToolsHubScreen(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("tools_bento_compress")
+                    )
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_nup),
+                        subtitle = stringResource(R.string.action_nup_sub),
+                        icon = Icons.Filled.Dashboard,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onClick = onOpenNUp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_nup")
+                    )
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_watermark),
+                        subtitle = stringResource(R.string.action_watermark_sub),
+                        icon = Icons.Filled.BrandingWatermark,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        onClick = onOpenWatermark,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_watermark")
+                    )
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_page_numbers),
+                        subtitle = stringResource(R.string.action_page_numbers_sub),
+                        icon = Icons.Filled.FormatListNumbered,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        onClick = onOpenPageNumbers,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_page_numbers")
+                    )
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_lock_unlock),
+                        subtitle = stringResource(R.string.action_lock_unlock_sub),
+                        icon = Icons.Filled.Lock,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.92f),
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        onClick = onOpenLockUnlock,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_lock_unlock")
                     )
                 }
             }

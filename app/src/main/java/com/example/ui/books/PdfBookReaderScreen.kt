@@ -108,6 +108,7 @@ import com.example.domain.model.NormalizedPoint
 import com.example.domain.model.ReaderPaperTheme
 import com.example.domain.model.TextNoteAnnotation
 import com.example.ui.components.ExternalLinkConfirmSheet
+import com.example.ui.components.PdfPasswordPromptDialog
 import com.example.ui.components.SaveSplitButton
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.ZoomablePdfViewer
@@ -282,6 +283,16 @@ fun PdfBookReaderScreen(
                 uiState.isLoading -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
+                uiState.requiresPassword && uiState.pages.isEmpty() -> {
+                    Text(
+                        text = "This PDF is password protected.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = chromeFg.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp)
+                    )
+                }
                 uiState.errorMessage != null -> {
                     Text(
                         text = uiState.errorMessage.orEmpty(),
@@ -332,7 +343,7 @@ fun PdfBookReaderScreen(
                         pagePillTestTag = "pdf_book_page_pill",
                         onCurrentPageChanged = { viewModel.updateCurrentPage(it) },
                         onLoadPageLinks = if (!uiState.isEditMode) {
-                            { pageIdx -> linkCache.getPageLinks(uiState.uriString, pageIdx) }
+                            { pageIdx -> linkCache.getPageLinks(uiState.effectiveRenderUriString, pageIdx) }
                         } else null,
                         onExternalLinkClick = { url -> pendingExternalUrl = url },
                         onInternalPageJump = { targetPage, prevPage ->
@@ -756,6 +767,16 @@ fun PdfBookReaderScreen(
             },
             onDeleteNoteHighlight = { id -> scope.launch { repository.deleteNoteHighlight(id) } },
             onDismiss = { showAnnotationsSheet = false }
+        )
+    }
+
+    if (uiState.requiresPassword) {
+        PdfPasswordPromptDialog(
+            documentName = uiState.displayName,
+            isUnlocking = uiState.isUnlocking,
+            errorMessage = uiState.passwordError,
+            onUnlock = { pwd -> viewModel.submitPassword(pwd) },
+            onCancel = onBack
         )
     }
 
