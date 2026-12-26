@@ -386,7 +386,7 @@ fun WatermarkPdfScreen(
                             OutlinedTextField(
                                 value = watermarkText,
                                 onValueChange = { watermarkText = it },
-                                label = { Text("Watermark text (English or বাংলা)") },
+                                label = { Text("Watermark text") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()

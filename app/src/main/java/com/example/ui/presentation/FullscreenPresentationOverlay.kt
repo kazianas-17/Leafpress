@@ -13,9 +13,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,12 +56,17 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -67,6 +75,7 @@ import com.example.data.pptx.PptxLinkTarget
 import com.example.ui.books.findActivity
 import com.leafpress.app.engine.DeckLinkTarget
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -88,7 +97,6 @@ internal fun FullscreenPresentationOverlay(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
     val safeInitial = initialSlideIndex.coerceIn(0, (totalSlideCount - 1).coerceAtLeast(0))
@@ -146,10 +154,37 @@ internal fun FullscreenPresentationOverlay(
         ) { pageIdx ->
             var scale by remember(pageIdx) { mutableFloatStateOf(1f) }
             var panOffset by remember(pageIdx) { mutableStateOf(Offset.Zero) }
+            var viewportSize by remember(pageIdx) { mutableStateOf(IntSize.Zero) }
+            var viewportCoords by remember(pageIdx) { mutableStateOf<LayoutCoordinates?>(null) }
+            var imageCoords by remember(pageIdx) { mutableStateOf<LayoutCoordinates?>(null) }
             var nativeSlide by remember(pageIdx, deckController) {
                 mutableStateOf(deckController?.peekCached(pageIdx, DECK_PRESENT_RENDER_WIDTH_PX))
             }
             var nativeError by remember(pageIdx, deckController) { mutableStateOf<String?>(null) }
+
+            val applySlideZoom: (Float, Offset, Offset) -> Unit = { targetZoom, centroid, panChange ->
+                val oldZoom = scale
+                val newZoom = targetZoom.coerceIn(1f, 4f)
+                if (newZoom <= 1.01f) {
+                    scale = 1f
+                    panOffset = Offset.Zero
+                } else if (viewportSize.width <= 0 || viewportSize.height <= 0) {
+                    scale = newZoom
+                } else {
+                    val zoomRatio = newZoom / oldZoom
+                    val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                    val focal = centroid - center
+                    val rawX = panOffset.x * zoomRatio + focal.x * (1f - zoomRatio) + panChange.x
+                    val rawY = panOffset.y * zoomRatio + focal.y * (1f - zoomRatio) + panChange.y
+                    val maxX = (viewportSize.width * (newZoom - 1f)) / 2f
+                    val maxY = (viewportSize.height * (newZoom - 1f)) / 2f
+                    scale = newZoom
+                    panOffset = Offset(
+                        x = rawX.coerceIn(-maxX, maxX),
+                        y = rawY.coerceIn(-maxY, maxY)
+                    )
+                }
+            }
 
             LaunchedEffect(pageIdx, deckController) {
                 val dc = deckController ?: return@LaunchedEffect
@@ -173,15 +208,18 @@ internal fun FullscreenPresentationOverlay(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .background(Color.Black)
+                    .onSizeChanged { viewportSize = it }
+                    .onGloballyPositioned { viewportCoords = it }
                     .pointerInput(pageIdx, totalSlideCount) {
                         detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.15f) {
+                            onDoubleTap = { tapOffset ->
+                                if (scale > 1.25f) {
                                     scale = 1f
                                     panOffset = Offset.Zero
                                 } else {
-                                    scale = 2f
+                                    applySlideZoom(2.2f, tapOffset, Offset.Zero)
                                 }
                             },
                             onTap = { tapOffset ->
@@ -207,6 +245,28 @@ internal fun FullscreenPresentationOverlay(
                                 }
                             }
                         )
+                    }
+                    .pointerInput(pageIdx) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2 || scale > 1.01f) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val hasZoom = abs(zoomChange - 1f) > 0.002f
+                                    val hasPan = panChange != Offset.Zero
+                                    if (centroid != Offset.Unspecified && (hasZoom || hasPan)) {
+                                        applySlideZoom(scale * zoomChange, centroid, panChange)
+                                        event.changes.forEach { ch ->
+                                            if (ch.positionChanged()) ch.consume()
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -215,37 +275,15 @@ internal fun FullscreenPresentationOverlay(
                 val fitWidth = min(maxW.value, maxH.value * safeAspect).dp.coerceAtLeast(120.dp)
                 val fitHeight = (fitWidth.value / safeAspect).dp.coerceAtLeast(80.dp)
 
-                val fitWidthPx = with(density) { fitWidth.toPx() }
-                val fitHeightPx = with(density) { fitHeight.toPx() }
-
-                val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-                    val newScale = (scale * zoomChange).coerceIn(1f, 4f)
-                    if (newScale > 1.01f) {
-                        val maxPanX = (fitWidthPx * (newScale - 1f)) * 0.5f
-                        val maxPanY = (fitHeightPx * (newScale - 1f)) * 0.5f
-                        panOffset = Offset(
-                            x = (panOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                            y = (panOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-                        )
-                    } else {
-                        panOffset = Offset.Zero
-                    }
-                    scale = newScale
-                }
-
                 Box(
                     modifier = Modifier
                         .requiredSize(width = fitWidth, height = fitHeight)
-                        .clipToBounds()
-                        .transformable(
-                            state = transformState,
-                            canPan = { scale > 1.05f }
-                        )
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
                             translationX = panOffset.x
                             translationY = panOffset.y
+                            scaleX = scale
+                            scaleY = scale
+                            transformOrigin = TransformOrigin.Center
                         }
                 ) {
                     if (deckController != null) {
@@ -257,14 +295,22 @@ internal fun FullscreenPresentationOverlay(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .onGloballyPositioned { imageCoords = it }
                                     .pointerInput(pageIdx, rendered.links, totalSlideCount) {
                                         detectTapGestures(
-                                            onDoubleTap = {
-                                                if (scale > 1.15f) {
+                                            onDoubleTap = { localTap ->
+                                                val vp = viewportCoords
+                                                val ic = imageCoords
+                                                val tapInViewport = if (vp != null && vp.isAttached && ic != null && ic.isAttached) {
+                                                    vp.localPositionOf(ic, localTap)
+                                                } else {
+                                                    Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                                }
+                                                if (scale > 1.25f) {
                                                     scale = 1f
                                                     panOffset = Offset.Zero
                                                 } else {
-                                                    scale = 2f
+                                                    applySlideZoom(2.2f, tapInViewport, Offset.Zero)
                                                 }
                                             },
                                             onTap = { localTap ->

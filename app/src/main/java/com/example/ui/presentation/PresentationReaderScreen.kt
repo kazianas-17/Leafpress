@@ -14,9 +14,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,7 +43,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -54,7 +54,6 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -91,11 +90,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -113,6 +118,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -166,6 +172,34 @@ fun PresentationReaderScreen(
     var presentation by remember { mutableStateOf<PptxPresentation?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var viewportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    val applyViewportZoom: (Float, Offset, Offset) -> Unit = { targetZoom, centroid, panChange ->
+        val oldZoom = zoomScale
+        val newZoom = targetZoom.coerceIn(1f, 4f)
+        if (newZoom <= 1.01f) {
+            zoomScale = 1f
+            offsetX = 0f
+            offsetY = 0f
+        } else if (viewportSize.width <= 0 || viewportSize.height <= 0) {
+            zoomScale = newZoom
+        } else {
+            val zoomRatio = newZoom / oldZoom
+            val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+            val focal = centroid - center
+            val rawX = offsetX * zoomRatio + focal.x * (1f - zoomRatio) + panChange.x
+            val rawY = offsetY * zoomRatio + focal.y * (1f - zoomRatio) + panChange.y
+            val maxX = (viewportSize.width * (newZoom - 1f)) / 2f
+            val maxY = (viewportSize.height * (newZoom - 1f)) / 2f
+            zoomScale = newZoom
+            offsetX = rawX.coerceIn(-maxX, maxX)
+            offsetY = rawY.coerceIn(-maxY, maxY)
+        }
+    }
+
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var isPresenting by rememberSaveable { mutableStateOf(false) }
     var presentationStartIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -475,17 +509,6 @@ fun PresentationReaderScreen(
                         title = displayName,
                         onBack = onBack,
                         actions = {
-                            if (!isLoading && slideCount > 0) {
-                                IconButton(
-                                    onClick = onToggleRotate,
-                                    modifier = Modifier.testTag("pptx_rotate_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ScreenRotation,
-                                        contentDescription = if (isLandscape) "Rotate to portrait" else "Rotate to landscape"
-                                    )
-                                }
-                            }
                             extraTopBarActions()
                         }
                     )
@@ -510,7 +533,10 @@ fun PresentationReaderScreen(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 IconButton(
-                                    onClick = { zoomScale = (zoomScale - 0.25f).coerceAtLeast(1.0f) },
+                                    onClick = {
+                                        val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                        applyViewportZoom(zoomScale - 0.25f, center, Offset.Zero)
+                                    },
                                     enabled = zoomScale > 1.01f,
                                     modifier = Modifier.testTag("pptx_zoom_out")
                                 ) {
@@ -520,7 +546,11 @@ fun PresentationReaderScreen(
                                     )
                                 }
                                 Surface(
-                                    onClick = { zoomScale = 1.0f },
+                                    onClick = {
+                                        zoomScale = 1.0f
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    },
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (zoomScale > 1.01f) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
                                     modifier = Modifier.testTag("pptx_zoom_reset_pill")
@@ -533,7 +563,10 @@ fun PresentationReaderScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { zoomScale = (zoomScale + 0.25f).coerceAtMost(4.0f) },
+                                    onClick = {
+                                        val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                        applyViewportZoom(zoomScale + 0.25f, center, Offset.Zero)
+                                    },
                                     enabled = zoomScale < 3.99f,
                                     modifier = Modifier.testTag("pptx_zoom_in")
                                 ) {
@@ -804,31 +837,69 @@ fun PresentationReaderScreen(
                     }
 
                     else -> {
-                        val horizontalScroll = rememberScrollState()
-
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .clipToBounds()
+                                .onSizeChanged { viewportSize = it }
+                                .onGloballyPositioned { viewportCoords = it }
                                 .pointerInput(Unit) {
                                     detectTapGestures(
-                                        onDoubleTap = {
-                                            zoomScale = if (zoomScale > 1.25f) 1.0f else 2.2f
+                                        onDoubleTap = { tapOffset ->
+                                            if (zoomScale > 1.25f) {
+                                                zoomScale = 1.0f
+                                                offsetX = 0f
+                                                offsetY = 0f
+                                            } else {
+                                                applyViewportZoom(2.2f, tapOffset, Offset.Zero)
+                                            }
                                         }
                                     )
                                 }
-                                // Only consume 2-finger pinch gestures so single-finger vertical scrolling stays 100% smooth
                                 .pointerInput(Unit) {
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
                                         do {
                                             val event = awaitPointerEvent()
                                             val pressedCount = event.changes.count { it.pressed }
-                                            if (pressedCount >= 2) {
+                                            if (pressedCount >= 2 || zoomScale > 1.01f) {
                                                 val zoomChange = event.calculateZoom()
-                                                if (abs(zoomChange - 1f) > 0.002f) {
-                                                    zoomScale = (zoomScale * zoomChange).coerceIn(1.0f, 4.0f)
-                                                    event.changes.forEach { ch ->
-                                                        if (ch.positionChanged()) ch.consume()
+                                                val panChange = event.calculatePan()
+                                                val centroid = event.calculateCentroid(useCurrent = true)
+                                                val hasZoom = abs(zoomChange - 1f) > 0.002f
+                                                val hasPan = panChange != Offset.Zero
+                                                if (centroid != Offset.Unspecified && (hasZoom || hasPan)) {
+                                                    val oldZoom = zoomScale
+                                                    val newZoom = (oldZoom * zoomChange).coerceIn(1f, 4f)
+                                                    val zoomRatio = newZoom / oldZoom
+                                                    val center = Offset(
+                                                        viewportSize.width / 2f,
+                                                        viewportSize.height / 2f
+                                                    )
+                                                    val focal = centroid - center
+                                                    val rawX = offsetX * zoomRatio + focal.x * (1f - zoomRatio) + panChange.x
+                                                    val rawY = offsetY * zoomRatio + focal.y * (1f - zoomRatio) + panChange.y
+                                                    val maxX = (viewportSize.width * (newZoom - 1f)) / 2f
+                                                    val maxY = (viewportSize.height * (newZoom - 1f)) / 2f
+                                                    val clampedY = rawY.coerceIn(-maxY, maxY)
+                                                    val atVerticalEdge = pressedCount == 1 &&
+                                                        !hasZoom &&
+                                                        abs(panChange.y) > abs(panChange.x) * 1.2f &&
+                                                        abs(clampedY - offsetY) < 0.5f
+
+                                                    zoomScale = newZoom
+                                                    if (newZoom <= 1.01f) {
+                                                        offsetX = 0f
+                                                        offsetY = 0f
+                                                    } else {
+                                                        offsetX = rawX.coerceIn(-maxX, maxX)
+                                                        offsetY = clampedY
+                                                    }
+
+                                                    if (!atVerticalEdge) {
+                                                        event.changes.forEach { ch ->
+                                                            if (ch.positionChanged()) ch.consume()
+                                                        }
                                                     }
                                                 }
                                             }
@@ -837,16 +908,18 @@ fun PresentationReaderScreen(
                                 }
                         ) {
                             val baseWidth = (maxWidth - 24.dp).coerceAtLeast(240.dp)
-                            val scaledWidth = baseWidth * zoomScale
-                            val scaledHeight = scaledWidth / deckAspectRatio
+                            val baseHeight = baseWidth / deckAspectRatio
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(
-                                        if (zoomScale > 1.01f) Modifier.horizontalScroll(horizontalScroll)
-                                        else Modifier
-                                    )
+                                    .graphicsLayer {
+                                        translationX = offsetX
+                                        translationY = offsetY
+                                        scaleX = zoomScale
+                                        scaleY = zoomScale
+                                        transformOrigin = TransformOrigin.Center
+                                    }
                             ) {
                                 LazyColumn(
                                     state = listState,
@@ -856,7 +929,7 @@ fun PresentationReaderScreen(
                                     ),
                                     verticalArrangement = Arrangement.spacedBy(16.dp),
                                     modifier = Modifier
-                                        .width(scaledWidth + 24.dp)
+                                        .fillMaxWidth()
                                         .testTag("pptx_slides_list")
                                 ) {
                                     if (activeController != null) {
@@ -873,11 +946,23 @@ fun PresentationReaderScreen(
                                                 isHidden = isHidden,
                                                 slideData = cached,
                                                 renderError = slideRenderErrors[slideIdx],
-                                                slideWidth = scaledWidth,
-                                                slideHeight = scaledHeight,
+                                                slideWidth = baseWidth,
+                                                slideHeight = baseHeight,
                                                 onLinkClick = { target -> handleDeckLink(target, slideIdx) },
-                                                onDoubleTap = {
-                                                    zoomScale = if (zoomScale > 1.25f) 1.0f else 2.2f
+                                                onDoubleTap = { localTap, imageCoords ->
+                                                    val vp = viewportCoords
+                                                    val tapInViewport = if (vp != null && vp.isAttached && imageCoords != null && imageCoords.isAttached) {
+                                                        vp.localPositionOf(imageCoords, localTap)
+                                                    } else {
+                                                        Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                                    }
+                                                    if (zoomScale > 1.25f) {
+                                                        zoomScale = 1.0f
+                                                        offsetX = 0f
+                                                        offsetY = 0f
+                                                    } else {
+                                                        applyViewportZoom(2.2f, tapInViewport, Offset.Zero)
+                                                    }
                                                 }
                                             )
                                         }
@@ -888,9 +973,9 @@ fun PresentationReaderScreen(
                                         ) { item ->
                                             SlideCard(
                                                 item = item,
-                                                slideWidth = scaledWidth,
-                                                slideHeight = scaledHeight,
-                                                scaleFactor = zoomScale,
+                                                slideWidth = baseWidth,
+                                                slideHeight = baseHeight,
+                                                scaleFactor = 1f,
                                                 onLinkClick = { target -> handlePptxLink(target, item.index) }
                                             )
                                         }
@@ -920,9 +1005,10 @@ private fun NativeDeckSlideCard(
     slideWidth: Dp,
     slideHeight: Dp,
     onLinkClick: (DeckLinkTarget) -> Unit,
-    onDoubleTap: () -> Unit
+    onDoubleTap: (Offset, LayoutCoordinates?) -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    var imageCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -969,9 +1055,10 @@ private fun NativeDeckSlideCard(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
+                            .onGloballyPositioned { imageCoords = it }
                             .pointerInput(rendered.links) {
                                 detectTapGestures(
-                                    onDoubleTap = { onDoubleTap() },
+                                    onDoubleTap = { localTap -> onDoubleTap(localTap, imageCoords) },
                                     onTap = { tapOffset ->
                                         val w = size.width.toFloat().coerceAtLeast(1f)
                                         val h = size.height.toFloat().coerceAtLeast(1f)

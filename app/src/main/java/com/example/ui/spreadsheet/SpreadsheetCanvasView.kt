@@ -26,6 +26,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -137,6 +141,42 @@ private fun buildGridViewportGeometry(
         scrollXPt = scrollXPt,
         scrollYPt = scrollYPt
     )
+}
+
+/**
+ * Single shared geometry helper used by BOTH the cell drawing pass AND the selection highlight pass.
+ * Computes exact screen-space pixel bounds for a cell or merged span `[startRow..endRow, startCol..endCol]`,
+ * handling frozen rows/columns and scroll offsets identically everywhere.
+ */
+private fun computeCellScreenRect(
+    startRow: Int,
+    startCol: Int,
+    endRow: Int,
+    endCol: Int,
+    colLeft: FloatArray,
+    rowTop: FloatArray,
+    freezeRows: Int,
+    freezeCols: Int,
+    zoom: Float,
+    scrollX: Float,
+    scrollY: Float,
+    rowHeaderW: Float,
+    colHeaderH: Float
+): RectF {
+    val maxColIdx = (colLeft.size - 1).coerceAtLeast(0)
+    val maxRowIdx = (rowTop.size - 1).coerceAtLeast(0)
+    val sc = startCol.coerceIn(0, (maxColIdx - 1).coerceAtLeast(0))
+    val ec = endCol.coerceIn(sc, (maxColIdx - 1).coerceAtLeast(0))
+    val sr = startRow.coerceIn(0, (maxRowIdx - 1).coerceAtLeast(0))
+    val er = endRow.coerceIn(sr, (maxRowIdx - 1).coerceAtLeast(0))
+
+    val isFrozenCol = sc < freezeCols
+    val isFrozenRow = sr < freezeRows
+    val left = rowHeaderW + colLeft[sc] * zoom - if (isFrozenCol) 0f else scrollX
+    val right = rowHeaderW + colLeft[(ec + 1).coerceAtMost(maxColIdx)] * zoom - if (ec < freezeCols) 0f else scrollX
+    val top = colHeaderH + rowTop[sr] * zoom - if (isFrozenRow) 0f else scrollY
+    val bottom = colHeaderH + rowTop[(er + 1).coerceAtMost(maxRowIdx)] * zoom - if (er < freezeRows) 0f else scrollY
+    return RectF(left, top, right, bottom)
 }
 
 @Composable
@@ -390,6 +430,11 @@ internal fun SpreadsheetCanvasView(
 
         onViewportSizeChanged(viewW - contentLeft, viewH - contentTop, ptToPx, basePtToPx)
 
+        val scrollXPx = scrollXPt * ptToPx
+        val scrollYPx = scrollYPt * ptToPx
+        val freezeRows = sheet.model.freezeRows.coerceIn(0, sheet.rowCount)
+        val freezeCols = sheet.model.freezeCols.coerceIn(0, sheet.colCount)
+
         drawIntoCanvas { composeCanvas ->
             val nc = composeCanvas.nativeCanvas
 
@@ -397,119 +442,136 @@ internal fun SpreadsheetCanvasView(
             bgPaint.color = palette.sheetBg
             nc.drawRect(0f, 0f, viewW, viewH, bgPaint)
 
-            val freezeRows = sheet.model.freezeRows.coerceIn(0, sheet.rowCount)
-            val freezeCols = sheet.model.freezeCols.coerceIn(0, sheet.colCount)
-
             val bodyStartXPt = scrollXPt
             val bodyEndXPt = scrollXPt + contentW / ptToPx
             val bodyStartYPt = scrollYPt
             val bodyEndYPt = scrollYPt + contentH / ptToPx
 
-            // 1. Main scrollable body quadrant
-            if (sheet.rowCount > 0 && sheet.colCount > 0) {
+            // 1. Main scrollable body quadrant (no extra canvas.translate — unified screen coordinates)
+            if (sheet.rowCount > freezeRows && sheet.colCount > freezeCols) {
                 nc.withClip(contentLeft + visFreezeW, contentTop + visFreezeH, viewW, viewH) {
-                    nc.withTranslation(contentLeft - scrollXPt * ptToPx, contentTop - scrollYPt * ptToPx) {
-                        drawGridRegion(
-                            canvas = nc,
-                            sheet = sheet,
-                            rowStart = findFirstVisibleIndex(sheet.rowTop, max(0f, bodyStartYPt + visFreezeH / ptToPx)),
-                            rowEnd = findFirstVisibleIndex(sheet.rowTop, bodyEndYPt),
-                            colStart = findFirstVisibleIndex(sheet.colLeft, max(0f, bodyStartXPt + visFreezeW / ptToPx)),
-                            colEnd = findFirstVisibleIndex(sheet.colLeft, bodyEndXPt),
-                            ptToPx = ptToPx,
-                            adaptiveDark = adaptiveDark,
-                            palette = palette,
-                            selectedCell = selectedCell,
-                            searchMatchesSet = searchMatchesSet,
-                            activeSearchMatch = activeSearchMatch,
-                            imageCache = imageCache,
-                            bgPaint = bgPaint,
-                            strokePaint = strokePaint,
-                            textPaint = textPaint,
-                            bmpPaint = bmpPaint
-                        )
-                    }
+                    drawGridRegion(
+                        canvas = nc,
+                        sheet = sheet,
+                        rowStart = findFirstVisibleIndex(sheet.rowTop, max(0f, bodyStartYPt + visFreezeH / ptToPx))
+                            .coerceAtLeast(freezeRows),
+                        rowEnd = findFirstVisibleIndex(sheet.rowTop, bodyEndYPt)
+                            .coerceAtLeast(freezeRows),
+                        colStart = findFirstVisibleIndex(sheet.colLeft, max(0f, bodyStartXPt + visFreezeW / ptToPx))
+                            .coerceAtLeast(freezeCols),
+                        colEnd = findFirstVisibleIndex(sheet.colLeft, bodyEndXPt)
+                            .coerceAtLeast(freezeCols),
+                        freezeRows = freezeRows,
+                        freezeCols = freezeCols,
+                        ptToPx = ptToPx,
+                        scrollXPx = scrollXPx,
+                        scrollYPx = scrollYPx,
+                        rowHeaderW = contentLeft,
+                        colHeaderH = contentTop,
+                        adaptiveDark = adaptiveDark,
+                        palette = palette,
+                        searchMatchesSet = searchMatchesSet,
+                        activeSearchMatch = activeSearchMatch,
+                        imageCache = imageCache,
+                        bgPaint = bgPaint,
+                        strokePaint = strokePaint,
+                        textPaint = textPaint,
+                        bmpPaint = bmpPaint
+                    )
                 }
             }
 
             // 2. Frozen top rows (scroll horizontally with body, pinned vertically)
-            if (freezeRows > 0 && sheet.colCount > 0) {
+            if (freezeRows > 0 && sheet.colCount > freezeCols) {
                 nc.withClip(contentLeft + visFreezeW, contentTop, viewW, contentTop + visFreezeH) {
-                    nc.withTranslation(contentLeft - scrollXPt * ptToPx, contentTop) {
-                        drawGridRegion(
-                            canvas = nc,
-                            sheet = sheet,
-                            rowStart = 0,
-                            rowEnd = freezeRows - 1,
-                            colStart = findFirstVisibleIndex(sheet.colLeft, max(0f, bodyStartXPt + visFreezeW / ptToPx)),
-                            colEnd = findFirstVisibleIndex(sheet.colLeft, bodyEndXPt),
-                            ptToPx = ptToPx,
-                            adaptiveDark = adaptiveDark,
-                            palette = palette,
-                            selectedCell = selectedCell,
-                            searchMatchesSet = searchMatchesSet,
-                            activeSearchMatch = activeSearchMatch,
-                            imageCache = imageCache,
-                            bgPaint = bgPaint,
-                            strokePaint = strokePaint,
-                            textPaint = textPaint,
-                            bmpPaint = bmpPaint
-                        )
-                    }
+                    drawGridRegion(
+                        canvas = nc,
+                        sheet = sheet,
+                        rowStart = 0,
+                        rowEnd = freezeRows - 1,
+                        colStart = findFirstVisibleIndex(sheet.colLeft, max(0f, bodyStartXPt + visFreezeW / ptToPx))
+                            .coerceAtLeast(freezeCols),
+                        colEnd = findFirstVisibleIndex(sheet.colLeft, bodyEndXPt)
+                            .coerceAtLeast(freezeCols),
+                        freezeRows = freezeRows,
+                        freezeCols = freezeCols,
+                        ptToPx = ptToPx,
+                        scrollXPx = scrollXPx,
+                        scrollYPx = scrollYPx,
+                        rowHeaderW = contentLeft,
+                        colHeaderH = contentTop,
+                        adaptiveDark = adaptiveDark,
+                        palette = palette,
+                        searchMatchesSet = searchMatchesSet,
+                        activeSearchMatch = activeSearchMatch,
+                        imageCache = imageCache,
+                        bgPaint = bgPaint,
+                        strokePaint = strokePaint,
+                        textPaint = textPaint,
+                        bmpPaint = bmpPaint
+                    )
                 }
             }
 
             // 3. Frozen left columns (scroll vertically with body, pinned horizontally)
-            if (freezeCols > 0 && sheet.rowCount > 0) {
+            if (freezeCols > 0 && sheet.rowCount > freezeRows) {
                 nc.withClip(contentLeft, contentTop + visFreezeH, contentLeft + visFreezeW, viewH) {
-                    nc.withTranslation(contentLeft, contentTop - scrollYPt * ptToPx) {
-                        drawGridRegion(
-                            canvas = nc,
-                            sheet = sheet,
-                            rowStart = findFirstVisibleIndex(sheet.rowTop, max(0f, bodyStartYPt + visFreezeH / ptToPx)),
-                            rowEnd = findFirstVisibleIndex(sheet.rowTop, bodyEndYPt),
-                            colStart = 0,
-                            colEnd = freezeCols - 1,
-                            ptToPx = ptToPx,
-                            adaptiveDark = adaptiveDark,
-                            palette = palette,
-                            selectedCell = selectedCell,
-                            searchMatchesSet = searchMatchesSet,
-                            activeSearchMatch = activeSearchMatch,
-                            imageCache = imageCache,
-                            bgPaint = bgPaint,
-                            strokePaint = strokePaint,
-                            textPaint = textPaint,
-                            bmpPaint = bmpPaint
-                        )
-                    }
+                    drawGridRegion(
+                        canvas = nc,
+                        sheet = sheet,
+                        rowStart = findFirstVisibleIndex(sheet.rowTop, max(0f, bodyStartYPt + visFreezeH / ptToPx))
+                            .coerceAtLeast(freezeRows),
+                        rowEnd = findFirstVisibleIndex(sheet.rowTop, bodyEndYPt)
+                            .coerceAtLeast(freezeRows),
+                        colStart = 0,
+                        colEnd = freezeCols - 1,
+                        freezeRows = freezeRows,
+                        freezeCols = freezeCols,
+                        ptToPx = ptToPx,
+                        scrollXPx = scrollXPx,
+                        scrollYPx = scrollYPx,
+                        rowHeaderW = contentLeft,
+                        colHeaderH = contentTop,
+                        adaptiveDark = adaptiveDark,
+                        palette = palette,
+                        searchMatchesSet = searchMatchesSet,
+                        activeSearchMatch = activeSearchMatch,
+                        imageCache = imageCache,
+                        bgPaint = bgPaint,
+                        strokePaint = strokePaint,
+                        textPaint = textPaint,
+                        bmpPaint = bmpPaint
+                    )
                 }
             }
 
             // 4. Frozen top-left corner quadrant
             if (freezeRows > 0 && freezeCols > 0) {
                 nc.withClip(contentLeft, contentTop, contentLeft + visFreezeW, contentTop + visFreezeH) {
-                    nc.withTranslation(contentLeft, contentTop) {
-                        drawGridRegion(
-                            canvas = nc,
-                            sheet = sheet,
-                            rowStart = 0,
-                            rowEnd = freezeRows - 1,
-                            colStart = 0,
-                            colEnd = freezeCols - 1,
-                            ptToPx = ptToPx,
-                            adaptiveDark = adaptiveDark,
-                            palette = palette,
-                            selectedCell = selectedCell,
-                            searchMatchesSet = searchMatchesSet,
-                            activeSearchMatch = activeSearchMatch,
-                            imageCache = imageCache,
-                            bgPaint = bgPaint,
-                            strokePaint = strokePaint,
-                            textPaint = textPaint,
-                            bmpPaint = bmpPaint
-                        )
-                    }
+                    drawGridRegion(
+                        canvas = nc,
+                        sheet = sheet,
+                        rowStart = 0,
+                        rowEnd = freezeRows - 1,
+                        colStart = 0,
+                        colEnd = freezeCols - 1,
+                        freezeRows = freezeRows,
+                        freezeCols = freezeCols,
+                        ptToPx = ptToPx,
+                        scrollXPx = scrollXPx,
+                        scrollYPx = scrollYPx,
+                        rowHeaderW = contentLeft,
+                        colHeaderH = contentTop,
+                        adaptiveDark = adaptiveDark,
+                        palette = palette,
+                        searchMatchesSet = searchMatchesSet,
+                        activeSearchMatch = activeSearchMatch,
+                        imageCache = imageCache,
+                        bgPaint = bgPaint,
+                        strokePaint = strokePaint,
+                        textPaint = textPaint,
+                        bmpPaint = bmpPaint
+                    )
                 }
             }
 
@@ -526,11 +588,73 @@ internal fun SpreadsheetCanvasView(
                 val x = contentLeft + visFreezeW
                 nc.drawLine(x, contentTop, x, viewH, strokePaint)
             }
+        }
 
-            // 5. Sticky Column & Row Headers
-            if (showHeadings) {
+        // Layer 6: Selected cell / merged span highlight using the EXACT SAME computeCellScreenRect helper
+        if (selectedCell != null &&
+            selectedCell.row in 0 until sheet.rowCount &&
+            selectedCell.col in 0 until sheet.colCount
+        ) {
+            val selectedMerge = sheet.mergeAt(selectedCell.row, selectedCell.col)
+            val sr = (selectedMerge?.startRow ?: selectedCell.row).coerceIn(0, sheet.rowCount - 1)
+            val er = (selectedMerge?.endRow ?: selectedCell.row).coerceIn(sr, sheet.rowCount - 1)
+            val sc = (selectedMerge?.startCol ?: selectedCell.col).coerceIn(0, sheet.colCount - 1)
+            val ec = (selectedMerge?.endCol ?: selectedCell.col).coerceIn(sc, sheet.colCount - 1)
+
+            val selRect = computeCellScreenRect(
+                startRow = sr,
+                startCol = sc,
+                endRow = er,
+                endCol = ec,
+                colLeft = sheet.colLeft,
+                rowTop = sheet.rowTop,
+                freezeRows = freezeRows,
+                freezeCols = freezeCols,
+                zoom = ptToPx,
+                scrollX = scrollXPx,
+                scrollY = scrollYPx,
+                rowHeaderW = contentLeft,
+                colHeaderH = contentTop
+            )
+
+            if (selRect.right > selRect.left && selRect.bottom > selRect.top) {
+                val isFrozenRow = sr < freezeRows
+                val isFrozenCol = sc < freezeCols
+                val clipLeft = if (isFrozenCol) contentLeft else contentLeft + visFreezeW
+                val clipTop = if (isFrozenRow) contentTop else contentTop + visFreezeH
+                val clipRight = if (isFrozenCol && ec < freezeCols) contentLeft + visFreezeW else viewW
+                val clipBottom = if (isFrozenRow && er < freezeRows) contentTop + visFreezeH else viewH
+
+                if (clipRight > clipLeft && clipBottom > clipTop) {
+                    clipRect(
+                        left = clipLeft,
+                        top = clipTop,
+                        right = clipRight,
+                        bottom = clipBottom
+                    ) {
+                        val topLeft = Offset(selRect.left, selRect.top)
+                        val rectSize = Size(selRect.width(), selRect.height())
+                        drawRect(
+                            color = ComposeColor(palette.selectionFill),
+                            topLeft = topLeft,
+                            size = rectSize
+                        )
+                        drawRect(
+                            color = ComposeColor(palette.selectionStroke),
+                            topLeft = topLeft,
+                            size = rectSize,
+                            style = Stroke(width = max(2f, ptToPx * 1.6f))
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Sticky Column & Row Headers drawn last so borders never bleed over headers
+        if (showHeadings) {
+            drawIntoCanvas { composeCanvas ->
                 drawStickyHeaders(
-                    canvas = nc,
+                    canvas = composeCanvas.nativeCanvas,
                     sheet = sheet,
                     contentLeft = contentLeft,
                     contentTop = contentTop,
@@ -575,10 +699,15 @@ private fun drawGridRegion(
     rowEnd: Int,
     colStart: Int,
     colEnd: Int,
+    freezeRows: Int,
+    freezeCols: Int,
     ptToPx: Float,
+    scrollXPx: Float,
+    scrollYPx: Float,
+    rowHeaderW: Float,
+    colHeaderH: Float,
     adaptiveDark: Boolean,
     palette: GridRenderPalette,
-    selectedCell: SheetCellCoord?,
     searchMatchesSet: Set<SheetCellCoord>,
     activeSearchMatch: SheetCellCoord?,
     imageCache: Map<String, Bitmap>,
@@ -593,10 +722,28 @@ private fun drawGridRegion(
     val c0 = colStart.coerceIn(0, sheet.colCount - 1)
     val c1 = colEnd.coerceIn(c0, sheet.colCount - 1)
 
-    val regionLeftPx = sheet.colLeft[c0] * ptToPx
-    val regionRightPx = sheet.colLeft[c1 + 1] * ptToPx
-    val regionTopPx = sheet.rowTop[r0] * ptToPx
-    val regionBottomPx = sheet.rowTop[r1 + 1] * ptToPx
+    val regionRect = computeCellScreenRect(
+        startRow = r0,
+        startCol = c0,
+        endRow = r1,
+        endCol = c1,
+        colLeft = sheet.colLeft,
+        rowTop = sheet.rowTop,
+        freezeRows = freezeRows,
+        freezeCols = freezeCols,
+        zoom = ptToPx,
+        scrollX = scrollXPx,
+        scrollY = scrollYPx,
+        rowHeaderW = rowHeaderW,
+        colHeaderH = colHeaderH
+    )
+    val regionLeftPx = regionRect.left
+    val regionRightPx = regionRect.right
+    val regionTopPx = regionRect.top
+    val regionBottomPx = regionRect.bottom
+
+    val xShift = rowHeaderW - if (c0 < freezeCols) 0f else scrollXPx
+    val yShift = colHeaderH - if (r0 < freezeRows) 0f else scrollYPx
 
     // Fill region background
     bgPaint.color = palette.sheetBg
@@ -607,18 +754,17 @@ private fun drawGridRegion(
         strokePaint.color = palette.gridline
         strokePaint.strokeWidth = max(1f, ptToPx * 0.45f)
         for (r in r0..r1 + 1) {
-            val y = sheet.rowTop[r] * ptToPx
+            val y = yShift + sheet.rowTop[r] * ptToPx
             canvas.drawLine(regionLeftPx, y, regionRightPx, y, strokePaint)
         }
         for (c in c0..c1 + 1) {
-            val x = sheet.colLeft[c] * ptToPx
+            val x = xShift + sheet.colLeft[c] * ptToPx
             canvas.drawLine(x, regionTopPx, x, regionBottomPx, strokePaint)
         }
     }
 
     // Track drawn merges so each multi-cell merge is painted exactly once
     val drawnMerges = HashSet<Long>()
-    val selectedMerge = selectedCell?.let { sheet.mergeAt(it.row, it.col) }
 
     // Layer 2: Cell background fills (skip covered merge slaves)
     for (r in r0..r1) {
@@ -633,28 +779,45 @@ private fun drawGridRegion(
             val cell = sheet.cellAt(anchorR, anchorC)
             val style = sheet.styleFor(cell)
             val fill = resolveCellBackgroundColor(style, adaptiveDark)
-            val left = sheet.colLeft[anchorC] * ptToPx
-            val top = sheet.rowTop[anchorR] * ptToPx
-            val right = (if (merge != null) sheet.spanRightPt(anchorC, merge.endCol) else sheet.colLeft[anchorC + 1]) * ptToPx
-            val bottom = (if (merge != null) sheet.spanBottomPt(anchorR, merge.endRow) else sheet.rowTop[anchorR + 1]) * ptToPx
+            val cellRect = computeCellScreenRect(
+                startRow = anchorR,
+                startCol = anchorC,
+                endRow = merge?.endRow ?: anchorR,
+                endCol = merge?.endCol ?: anchorC,
+                colLeft = sheet.colLeft,
+                rowTop = sheet.rowTop,
+                freezeRows = freezeRows,
+                freezeCols = freezeCols,
+                zoom = ptToPx,
+                scrollX = scrollXPx,
+                scrollY = scrollYPx,
+                rowHeaderW = rowHeaderW,
+                colHeaderH = colHeaderH
+            )
 
             if (fill != null) {
                 bgPaint.color = fill
-                canvas.drawRect(left, top, right, bottom, bgPaint)
+                canvas.drawRect(cellRect, bgPaint)
             } else if (merge != null && sheet.model.showGridlines) {
                 // Wipe internal gridlines inside merged cell with clean sheet background
                 bgPaint.color = palette.sheetBg
-                canvas.drawRect(left + 0.5f, top + 0.5f, right - 0.5f, bottom - 0.5f, bgPaint)
+                canvas.drawRect(
+                    cellRect.left + 0.5f,
+                    cellRect.top + 0.5f,
+                    cellRect.right - 0.5f,
+                    cellRect.bottom - 0.5f,
+                    bgPaint
+                )
             }
 
             // Search match highlights
             val coord = SheetCellCoord(anchorR, anchorC)
             if (activeSearchMatch == coord) {
                 bgPaint.color = palette.activeMatchFill
-                canvas.drawRect(left, top, right, bottom, bgPaint)
+                canvas.drawRect(cellRect, bgPaint)
             } else if (coord in searchMatchesSet) {
                 bgPaint.color = palette.matchFill
-                canvas.drawRect(left, top, right, bottom, bgPaint)
+                canvas.drawRect(cellRect, bgPaint)
             }
         }
     }
@@ -676,30 +839,41 @@ private fun drawGridRegion(
                 style.borderLeft == null && style.borderRight == null
             ) continue
 
-            val left = sheet.colLeft[anchorC] * ptToPx
-            val top = sheet.rowTop[anchorR] * ptToPx
-            val right = (if (merge != null) sheet.spanRightPt(anchorC, merge.endCol) else sheet.colLeft[anchorC + 1]) * ptToPx
-            val bottom = (if (merge != null) sheet.spanBottomPt(anchorR, merge.endRow) else sheet.rowTop[anchorR + 1]) * ptToPx
+            val cellRect = computeCellScreenRect(
+                startRow = anchorR,
+                startCol = anchorC,
+                endRow = merge?.endRow ?: anchorR,
+                endCol = merge?.endCol ?: anchorC,
+                colLeft = sheet.colLeft,
+                rowTop = sheet.rowTop,
+                freezeRows = freezeRows,
+                freezeCols = freezeCols,
+                zoom = ptToPx,
+                scrollX = scrollXPx,
+                scrollY = scrollYPx,
+                rowHeaderW = rowHeaderW,
+                colHeaderH = colHeaderH
+            )
 
             style.borderTop?.let { b ->
                 strokePaint.color = resolveBorderColor(b.colorHex, adaptiveDark)
                 strokePaint.strokeWidth = (b.widthPt * ptToPx).coerceIn(1f, 8f)
-                canvas.drawLine(left, top, right, top, strokePaint)
+                canvas.drawLine(cellRect.left, cellRect.top, cellRect.right, cellRect.top, strokePaint)
             }
             style.borderBottom?.let { b ->
                 strokePaint.color = resolveBorderColor(b.colorHex, adaptiveDark)
                 strokePaint.strokeWidth = (b.widthPt * ptToPx).coerceIn(1f, 8f)
-                canvas.drawLine(left, bottom, right, bottom, strokePaint)
+                canvas.drawLine(cellRect.left, cellRect.bottom, cellRect.right, cellRect.bottom, strokePaint)
             }
             style.borderLeft?.let { b ->
                 strokePaint.color = resolveBorderColor(b.colorHex, adaptiveDark)
                 strokePaint.strokeWidth = (b.widthPt * ptToPx).coerceIn(1f, 8f)
-                canvas.drawLine(left, top, left, bottom, strokePaint)
+                canvas.drawLine(cellRect.left, cellRect.top, cellRect.left, cellRect.bottom, strokePaint)
             }
             style.borderRight?.let { b ->
                 strokePaint.color = resolveBorderColor(b.colorHex, adaptiveDark)
                 strokePaint.strokeWidth = (b.widthPt * ptToPx).coerceIn(1f, 8f)
-                canvas.drawLine(right, top, right, bottom, strokePaint)
+                canvas.drawLine(cellRect.right, cellRect.top, cellRect.right, cellRect.bottom, strokePaint)
             }
         }
     }
@@ -711,7 +885,7 @@ private fun drawGridRegion(
     for (r in r0..r1) {
         if (sheet.rowHeightPt(r) <= 0f) continue
         // Expand col scan slightly leftward so unwrapped text from just off-screen left overflows in cleanly
-        val scanC0 = max(0, c0 - 2)
+        val scanC0 = max(if (c0 < freezeCols) 0 else freezeCols, c0 - 2)
         for (c in scanC0..c1) {
             if (sheet.colWidthPt(c) <= 0f) continue
             val merge = sheet.mergeAt(r, c)
@@ -723,11 +897,7 @@ private fun drawGridRegion(
             if (cell.text.isEmpty()) continue
             val style = sheet.styleFor(cell)
 
-            val cellLeft = sheet.colLeft[anchorC] * ptToPx
-            val cellTop = sheet.rowTop[anchorR] * ptToPx
-            var cellRight = (if (merge != null) sheet.spanRightPt(anchorC, merge.endCol) else sheet.colLeft[anchorC + 1]) * ptToPx
-            val cellBottom = (if (merge != null) sheet.spanBottomPt(anchorR, merge.endRow) else sheet.rowTop[anchorR + 1]) * ptToPx
-
+            var endColForText = merge?.endCol ?: anchorC
             val effectiveHAlign = when (style.hAlign) {
                 "l", "c", "r", "j" -> style.hAlign
                 else -> if (cell.isNumeric) "r" else "l"
@@ -739,11 +909,31 @@ private fun drawGridRegion(
                 var overflowCol = anchorC + 1
                 var maxOverflow = 6
                 while (overflowCol < sheet.colCount && maxOverflow > 0 && sheet.isCellTrulyEmpty(anchorR, overflowCol)) {
-                    cellRight = sheet.colLeft[overflowCol + 1] * ptToPx
+                    endColForText = overflowCol
                     overflowCol++
                     maxOverflow--
                 }
             }
+
+            val cellRect = computeCellScreenRect(
+                startRow = anchorR,
+                startCol = anchorC,
+                endRow = merge?.endRow ?: anchorR,
+                endCol = endColForText,
+                colLeft = sheet.colLeft,
+                rowTop = sheet.rowTop,
+                freezeRows = freezeRows,
+                freezeCols = freezeCols,
+                zoom = ptToPx,
+                scrollX = scrollXPx,
+                scrollY = scrollYPx,
+                rowHeaderW = rowHeaderW,
+                colHeaderH = colHeaderH
+            )
+            val cellLeft = cellRect.left
+            val cellTop = cellRect.top
+            val cellRight = cellRect.right
+            val cellBottom = cellRect.bottom
 
             val boxW = max(1f, cellRight - cellLeft - hPadPx * 2f)
             val boxH = max(1f, cellBottom - cellTop - vPadPx * 2f)
@@ -806,27 +996,13 @@ private fun drawGridRegion(
         }
         val bmp = imageCache[img.imagePath] ?: continue
         if (bmp.isRecycled) continue
-        val dst = RectF(imgLeftPt * ptToPx, imgTopPt * ptToPx, imgRightPt * ptToPx, imgBottomPt * ptToPx)
+        val dst = RectF(
+            xShift + imgLeftPt * ptToPx,
+            yShift + imgTopPt * ptToPx,
+            xShift + imgRightPt * ptToPx,
+            yShift + imgBottomPt * ptToPx
+        )
         canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), dst, bmpPaint)
-    }
-
-    // Layer 6: Selected cell / merge range highlight outline
-    if (selectedCell != null && selectedCell.row in 0 until sheet.rowCount && selectedCell.col in 0 until sheet.colCount) {
-        val sr = selectedMerge?.startRow ?: selectedCell.row
-        val er = selectedMerge?.endRow ?: selectedCell.row
-        val sc = selectedMerge?.startCol ?: selectedCell.col
-        val ec = selectedMerge?.endCol ?: selectedCell.col
-        if (er >= r0 && sr <= r1 && ec >= c0 && sc <= c1) {
-            val left = sheet.colLeft[sc] * ptToPx
-            val top = sheet.rowTop[sr] * ptToPx
-            val right = sheet.spanRightPt(sc, ec) * ptToPx
-            val bottom = sheet.spanBottomPt(sr, ec) * ptToPx
-            bgPaint.color = palette.selectionFill
-            canvas.drawRect(left, top, right, bottom, bgPaint)
-            strokePaint.color = palette.selectionStroke
-            strokePaint.strokeWidth = max(2f, ptToPx * 1.6f)
-            canvas.drawRect(left, top, right, bottom, strokePaint)
-        }
     }
 }
 
