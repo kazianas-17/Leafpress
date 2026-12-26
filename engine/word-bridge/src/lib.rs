@@ -743,7 +743,7 @@ mod pdf_toolkit_phase1 {
 
     fn obj_as_f32(obj: &Object) -> Option<f32> {
         match obj {
-            Object::Real(v) => Some(*v),
+            Object::Real(v) => Some(*v as f32),
             Object::Integer(v) => Some(*v as f32),
             _ => None,
         }
@@ -1278,7 +1278,7 @@ mod pdf_toolkit_phase1 {
             for (slot, &src_pid) in chunk.iter().enumerate() {
                 let bbox = resolve_page_box(&src, src_pid);
                 let rot = resolve_page_rotate(&src, src_pid);
-                let raw_content = src.get_page_content(src_pid).unwrap_or_default();
+                let raw_content = src.get_page_content(src_pid);
                 let src_res = resolve_page_resources(&src, src_pid);
                 let copied_res = copy_obj_recursive(&src, &mut dst, &Object::Dictionary(src_res), &mut obj_map);
 
@@ -1288,10 +1288,10 @@ mod pdf_toolkit_phase1 {
                         "Subtype" => "Form",
                         "FormType" => 1,
                         "BBox" => vec![
-                            Object::Real(bbox[0]),
-                            Object::Real(bbox[1]),
-                            Object::Real(bbox[2]),
-                            Object::Real(bbox[3]),
+                            Object::Real(bbox[0] as f64),
+                            Object::Real(bbox[1] as f64),
+                            Object::Real(bbox[2] as f64),
+                            Object::Real(bbox[3] as f64),
                         ],
                         "Resources" => copied_res,
                     },
@@ -1344,7 +1344,7 @@ mod pdf_toolkit_phase1 {
             let page_id = dst.add_object(dictionary! {
                 "Type" => "Page",
                 "Parent" => Object::Reference(pages_id),
-                "MediaBox" => vec![0.into(), 0.into(), Object::Real(sheet_w), Object::Real(sheet_h)],
+                "MediaBox" => vec![0.into(), 0.into(), Object::Real(sheet_w as f64), Object::Real(sheet_h as f64)],
                 "Resources" => dictionary! { "XObject" => Object::Dictionary(xobjects) },
                 "Contents" => Object::Reference(content_id),
             });
@@ -1555,7 +1555,8 @@ mod pdf_toolkit_phase1 {
         }
 
         // 3) Strip standard /Artifact << /Type /Watermark | /Pagination >> BDC ... EMC blocks from existing content.
-        if let Ok(bytes) = doc.get_page_content(page_id) {
+        let bytes = doc.get_page_content(page_id);
+        if !bytes.is_empty() {
             if let Ok(content) = Content::decode(&bytes) {
                 let mut new_ops = Vec::with_capacity(content.operations.len());
                 let mut skip_depth: usize = 0;
