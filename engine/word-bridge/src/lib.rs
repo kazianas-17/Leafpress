@@ -27,22 +27,7 @@ fn to_jstring(env: &mut JNIEnv, s: &str) -> jstring {
 // ============================================================================
 
 fn convert_document(input_path: &str, output_path: &str, font_dir: &str) -> Result<(), String> {
-    if !font_dir.is_empty() {
-        INIT_FONTS.call_once(|| {
-            // SAFETY: Invoked once before WordCraft initializes font paths.
-            unsafe {
-                std::env::set_var("CRAFT_FONTS_DIR", font_dir);
-            }
-        });
-    }
-
-    let doc = wordcraft_engine::io::open_path(Path::new(input_path))
-        .map_err(|e| format!("open_path failed: {e}"))?;
-
-    wordcraft_engine::io::save_path(Path::new(output_path), &doc)
-        .map_err(|e| format!("save_path failed: {e}"))?;
-
-    Ok(())
+    batch_b_engines::convert_word_to_pdf(input_path, output_path, font_dir, "auto")
 }
 
 #[unsafe(no_mangle)]
@@ -1972,4 +1957,1372 @@ pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeRemov
     pdf_toolkit_phase1::to_jstr(&mut env, &payload)
 }
 
+// ============================================================================
+// 6. BATCH B ENGINES (Bangla Fonts + Bijoy ANSI->Unicode, Rust Markdown, TXT)
+// ============================================================================
 
+mod batch_b_engines {
+    use jni::JNIEnv;
+    use jni::objects::JString;
+    use jni::sys::jstring;
+    use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+    use serde_json::{Value, json};
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    use std::path::Path;
+    use std::sync::{Arc, Once};
+    use wordcraft_doc::{Block, Blocks, Document, Paragraph, Run};
+
+    static INIT_BANGLA_FONTS: Once = Once::new();
+
+    pub fn read_jstr(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
+        env.get_string(s)
+            .map(Into::into)
+            .map_err(|e| format!("invalid JNI string: {e}"))
+    }
+
+    pub fn to_jstr(env: &mut JNIEnv, s: &str) -> jstring {
+        env.new_string(s)
+            .expect("failed to allocate JNI return string")
+            .into_raw()
+    }
+
+    fn load_bangla_fonts_from_dir(dir: &Path, loaded: &mut usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let db = wordcraft_fonts::FontDb::global();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            let is_font = lower.ends_with(".ttf") || lower.ends_with(".otf");
+            let is_bengali = lower.contains("bengali")
+                || lower.contains("bangla")
+                || lower.contains("siliguri")
+                || lower.contains("kalpurush")
+                || lower.contains("nikosh")
+                || lower.contains("solaiman")
+                || lower.contains("lohit-bengali");
+            if is_font && is_bengali {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    *loaded += db.add_font(bytes);
+                }
+            }
+        }
+    }
+
+    fn ensure_fonts_ready(font_dir: &str) {
+        INIT_BANGLA_FONTS.call_once(|| {
+            if !font_dir.is_empty() {
+                // SAFETY: Executed once before WordCraft's global FontDb initializes.
+                unsafe {
+                    std::env::set_var("CRAFT_FONTS_DIR", font_dir);
+                }
+            }
+            let mut loaded = 0usize;
+            if !font_dir.is_empty() {
+                load_bangla_fonts_from_dir(Path::new(font_dir), &mut loaded);
+            }
+            // Also register Android system Bengali fonts if present.
+            let db = wordcraft_fonts::FontDb::global();
+            for sys_path in [
+                "/system/fonts/NotoSansBengali-Regular.ttf",
+                "/system/fonts/NotoSansBengali-Bold.ttf",
+                "/system/fonts/NotoSansBengaliUI-Regular.ttf",
+                "/system/fonts/NotoSansBengaliUI-Bold.ttf",
+                "/system/fonts/NotoSerifBengali-Regular.ttf",
+                "/system/fonts/NotoSerifBengali-Bold.ttf",
+            ] {
+                let p = Path::new(sys_path);
+                if p.exists() {
+                    if let Ok(bytes) = std::fs::read(p) {
+                        loaded += db.add_font(bytes);
+                    }
+                }
+            }
+            let _ = loaded;
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // BIJOY ANSI -> UNICODE BANGLA CONVERTER
+    // ------------------------------------------------------------------------
+
+    fn is_bijoy_font_name(font: &str) -> bool {
+        let lower = font.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        // Never treat Unicode Bangla fonts as ANSI.
+        if lower.contains("unicode")
+            || lower.contains("noto")
+            || lower.contains("siliguri")
+            || lower.contains("kalpurush")
+            || lower.contains("solaiman")
+            || lower.contains("nikosh")
+            || lower.contains("siyam")
+            || lower.contains("vrinda")
+            || lower.contains("nirmala")
+        {
+            return false;
+        }
+        const BIJOY_HINTS: &[&str] = &[
+            "sutonny",
+            "tonny",
+            "sulekha",
+            "boishakhi",
+            "ruposhi",
+            "bijoy",
+            "adhonik",
+            "proshika",
+            "bangsee",
+            "chandrabati",
+            "elora",
+            "khaled",
+            "moina",
+            "moynamoti",
+            "shonar bangla ansi",
+            "bn-",
+            "bng",
+        ];
+        BIJOY_HINTS.iter().any(|h| lower.contains(h))
+    }
+
+    fn has_unicode_bangla(s: &str) -> bool {
+        s.chars().any(|c| ('\u{0980}'..='\u{09FF}').contains(&c))
+    }
+
+    fn is_bijoy_special_marker(c: char) -> bool {
+        matches!(
+            c,
+            '†' | '‡' | '©' | '¬' | '¶' | 'µ' | 'ÿ' | 'Ö' | 'Ð' | 'Û' | 'Æ' | 'Ï'
+                | '›' | '½' | '¸' | 'ï' | 'Š' | '‰' | 'ª' | '¨' | 'š' | 'œ' | 'ž'
+                | 'Ÿ' | '±' | '²' | '³' | '´' | '·' | '¹' | 'º' | '¼' | '¾' | '¿'
+                | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ç' | 'È' | 'É' | 'Ê' | 'Ë'
+                | 'Ì' | 'Í' | 'Î' | 'Ñ' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | '×' | 'Ø' | 'Ù'
+                | 'Ú' | 'Ü' | 'Ý' | 'Þ' | 'ß' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å'
+                | 'æ' | 'ç' | 'è' | 'é' | 'ê' | 'ë' | 'ì' | 'í' | 'î' | 'ð' | 'ñ'
+                | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | '÷' | 'ø' | 'ù' | 'ú' | 'û' | 'ü'
+                | 'ý' | 'þ' | 'ˆ' | '‹' | 'Œ' | 'Ž' | '¡' | '¢' | '£' | '¤' | '¥'
+                | '¦' | '§' | '«' | '®' | '¯' | '°'
+        )
+    }
+
+    fn looks_like_english_path_or_url(s: &str) -> bool {
+        let lower = s.to_ascii_lowercase();
+        lower.contains(":\\")
+            || lower.contains("http://")
+            || lower.contains("https://")
+            || lower.contains("www.")
+            || lower.contains(".doc")
+            || lower.contains(".pdf")
+            || lower.contains("@")
+    }
+
+    /// High-confidence detector for Bijoy ANSI text when font metadata is inherited/stripped.
+    fn looks_like_bijoy_ansi(s: &str) -> bool {
+        if s.trim().is_empty() || has_unicode_bangla(s) || looks_like_english_path_or_url(s) {
+            return false;
+        }
+        let chars: Vec<char> = s.chars().collect();
+        let mut strong_hits = 0usize;
+        for (i, &c) in chars.iter().enumerate() {
+            if is_bijoy_special_marker(c) {
+                let prev_ascii = i > 0 && chars[i - 1].is_ascii_alphabetic();
+                let next_ascii = i + 1 < chars.len() && chars[i + 1].is_ascii_alphabetic();
+                if prev_ascii || next_ascii {
+                    strong_hits += 1;
+                }
+            }
+        }
+        if strong_hits >= 1 {
+            return true;
+        }
+        // Detect unmistakable pure-ASCII Bijoy clusters (e.g., "evsjv", "XvKv", "weZiYt", "gqbvgwZ")
+        // that never occur in English words.
+        let mut ascii_hits = 0usize;
+        for w in s.split_whitespace() {
+            if w.len() >= 3
+                && (w.contains("evsj")
+                    || w.contains("XvKv")
+                    || w.contains("Mjd")
+                    || w.contains("wewR")
+                    || w.contains("weIG")
+                    || w.contains("Uvjv")
+                    || w.contains("NvUv")
+                    || w.contains("gqbv")
+                    || w.contains("mvfv")
+                    || w.contains("kvnx")
+                    || w.contains("iscy")
+                    || w.contains("MvRx")
+                    || w.contains("weZiY")
+                    || w.ends_with("Yt")
+                    || w.ends_with("gt")
+                    || w.ends_with("bt")
+                    || (w.contains("w") && w.contains("v") && w.chars().any(|c| c.is_ascii_uppercase()) && w.chars().any(|c| c.is_ascii_lowercase()) && !w.chars().next().is_some_and(|c| c.is_ascii_uppercase())))
+            {
+                ascii_hits += 1;
+            }
+        }
+        ascii_hits >= 1
+    }
+
+    fn is_bangla_consonant(c: char) -> bool {
+        ('\u{0995}'..='\u{09B9}').contains(&c) || ('\u{09DC}'..='\u{09DF}').contains(&c)
+    }
+
+    fn is_pre_base_kar(c: char) -> bool {
+        matches!(c, 'ি' | 'ে' | 'ৈ')
+    }
+
+    fn map_bijoy_char(c: char, convert_digits: bool) -> Option<&'static str> {
+        if convert_digits {
+            match c {
+                '0' => return Some("০"),
+                '1' => return Some("১"),
+                '2' => return Some("২"),
+                '3' => return Some("৩"),
+                '4' => return Some("৪"),
+                '5' => return Some("৫"),
+                '6' => return Some("৬"),
+                '7' => return Some("৭"),
+                '8' => return Some("৮"),
+                '9' => return Some("৯"),
+                _ => {}
+            }
+        }
+        Some(match c {
+            // Basic ASCII Bijoy layout (SutonnyMJ)
+            'A' => "অ",
+            'B' => "ই",
+            'C' => "ঈ",
+            'D' => "উ",
+            'E' => "ঊ",
+            'F' => "ঋ",
+            'G' => "এ",
+            'H' => "ঐ",
+            'I' => "ও",
+            'J' => "ঔ",
+            'K' => "ক",
+            'L' => "খ",
+            'M' => "গ",
+            'N' => "ঘ",
+            'O' => "ঙ",
+            'P' => "চ",
+            'Q' => "ছ",
+            'R' => "জ",
+            'S' => "ঝ",
+            'T' => "ঞ",
+            'U' => "ট",
+            'V' => "ঠ",
+            'W' => "ড",
+            'X' => "ঢ",
+            'Y' => "ণ",
+            'Z' => "ত",
+            '_' => "থ",
+            '`' => "দ",
+            'a' => "ধ",
+            'b' => "ন",
+            'c' => "প",
+            'd' => "ফ",
+            'e' => "ব",
+            'f' => "ভ",
+            'g' => "ম",
+            'h' => "য",
+            'i' => "র",
+            'j' => "ল",
+            'k' => "শ",
+            'l' => "ষ",
+            'm' => "স",
+            'n' => "হ",
+            'o' => "ড়",
+            'p' => "ঢ়",
+            'q' => "য়",
+            'r' => "ৎ",
+            's' => "ং",
+            't' => "ঃ",
+            'u' => "ঁ",
+            'v' => "া",
+            'w' => "ি",
+            'x' => "ী",
+            'y' => "ু",
+            'z' => "ু",
+            '~' => "ূ",
+            '&' => "্",
+            '|' => "।",
+            '$' => "৳",
+            '"' => "চ্",
+            // Win-1252 0x80..0x9F Bijoy characters
+            '†' => "ে",
+            '‡' => "ে",
+            'ˆ' => "ৈ",
+            '‰' => "ৈ",
+            'Š' => "ৗ",
+            '‹' => "ৃ",
+            'Œ' => "র্",
+            'Ž' => "ু",
+            '‘' => "‘",
+            '’' => "’",
+            '“' => "“",
+            '”' => "”",
+            '•' => "•",
+            '–' => "–",
+            '—' => "—",
+            '˜' => "ূ",
+            '™' => "ু",
+            'š' => "ন্",
+            '›' => "ন্",
+            'œ' => "্য",
+            'ž' => "ৃ",
+            'Ÿ' => "ৃ",
+            // Win-1252 / Latin-1 0xA1..0xFF Bijoy conjuncts, kars & folas
+            '¡' => "ঁ",
+            '¢' => "্য",
+            '£' => "্র",
+            '¤' => "্র",
+            '¥' => "্র",
+            '¦' => "্ব",
+            '§' => "্ম",
+            '¨' => "্য",
+            '©' => "র্",
+            'ª' => "্র",
+            '«' => "্র",
+            '¬' => "্ল",
+            '®' => "্ল",
+            '¯' => "স",
+            '°' => "ক্ক",
+            '±' => "ক্ট",
+            '²' => "ক্ত",
+            '³' => "ক্ত",
+            '´' => "ক্ল",
+            'µ' => "ক্র",
+            '¶' => "ক্ষ",
+            '·' => "ক্স",
+            '¸' => "গু",
+            '¹' => "গ্ধ",
+            'º' => "গ্ণ",
+            '»' => "গ্ন",
+            '¼' => "ঙ্ক",
+            '½' => "ঙ্গ",
+            '¾' => "ঙ্গ",
+            '¿' => "গ্র",
+            'À' => "গ্ল",
+            'Á' => "ঘ্ন",
+            'Â' => "ঙ্ক",
+            'Ã' => "ঙ্খ",
+            'Ä' => "ঙ্গ",
+            'Å' => "ঙ্ঘ",
+            'Æ' => "ট্ট",
+            'Ç' => "চ্চ",
+            'È' => "চ্ছ",
+            'É' => "জ্জ",
+            'Ê' => "জ্ঝ",
+            'Ë' => "জ্ঞ",
+            'Ì' => "জ্জ্ব",
+            'Í' => "জ্র",
+            'Î' => "ঞ্চ",
+            'Ï' => "দ্দ",
+            'Ð' => "ন্ড",
+            'Ñ' => "ঞ্ছ",
+            'Ò' => "ঞ্জ",
+            'Ó' => "ঞ্ঝ",
+            'Ô' => "ট্ট",
+            'Õ' => "ড্ড",
+            'Ö' => "্র",
+            '×' => "ণ্ট",
+            'Ø' => "ণ্ঠ",
+            'Ù' => "ণ্ড",
+            'Ú' => "ণ্ণ",
+            'Û' => "ন্ড",
+            'Ü' => "ত্ত",
+            'Ý' => "ত্থ",
+            'Þ' => "ত্ন",
+            'ß' => "ত্ম",
+            'à' => "ত্র",
+            'á' => "দ্দ",
+            'â' => "দ্ধ",
+            'ã' => "দ্ব",
+            'ä' => "দ্ম",
+            'å' => "দ্র",
+            'æ' => "ধ্ব",
+            'ç' => "ধ্ম",
+            'è' => "ন্ট",
+            'é' => "ন্ঠ",
+            'ê' => "ন্ড",
+            'ë' => "ন্ত",
+            'ì' => "ন্থ",
+            'í' => "ন্দ",
+            'î' => "ন্ধ",
+            'ï' => "শু",
+            'ð' => "ন্ন",
+            'ñ' => "ন্ম",
+            'ò' => "ন্স",
+            'ó' => "প্ট",
+            'ô' => "প্ত",
+            'õ' => "প্ন",
+            'ö' => "প্প",
+            '÷' => "প্ল",
+            'ø' => "প্স",
+            'ù' => "ফ্ল",
+            'ú' => "ব্জ",
+            'û' => "ব্দ",
+            'ü' => "ব্ধ",
+            'ý' => "ব্ব",
+            'þ' => "ব্ল",
+            'ÿ' => "ক্ষ",
+            _ => return None,
+        })
+    }
+
+    fn convert_bijoy_segment(input: &str, convert_digits: bool) -> String {
+        // 1. Pre-normalize common multi-character Bijoy sequences.
+        let mut s = input
+            .replace("Av", "আ")
+            .replace("A¨v", "অ্যা")
+            .replace("A¨", "অ্য")
+            .replace("¨v", "্যা")
+            .replace("‡`", "দে")
+            .replace("†`", "দে");
+
+        // Handle explicit `†`/`‡` + `v` / `Š` and generic single-char mapping.
+        let mut raw = String::with_capacity(s.len() * 3);
+        let chars: Vec<char> = s.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i];
+            if ('\u{0980}'..='\u{09FF}').contains(&c) {
+                raw.push(c);
+                i += 1;
+                continue;
+            }
+            // Special Bijoy vowel/ligature pairs
+            if c == 'G' && i + 1 < chars.len() && chars[i + 1] == '¨' && i + 2 < chars.len() && chars[i + 2] == 'v' {
+                raw.push_str("অ্যা");
+                i += 3;
+                continue;
+            }
+            if c == 'i' && i + 1 < chars.len() && chars[i + 1] == 'æ' {
+                raw.push_str("রু");
+                i += 2;
+                continue;
+            }
+            if c == 'i' && i + 1 < chars.len() && chars[i + 1] == 'ƒ' {
+                raw.push_str("রূ");
+                i += 2;
+                continue;
+            }
+            if c == 'ï' {
+                raw.push_str("শু");
+                i += 1;
+                continue;
+            }
+            if c == 'K' && i + 1 < chars.len() && chars[i + 1] == 'z' {
+                raw.push_str("কু");
+                i += 2;
+                continue;
+            }
+            if c == 'n' && i + 1 < chars.len() && chars[i + 1] == '¨' {
+                raw.push_str("হ্য");
+                i += 2;
+                continue;
+            }
+            if c == 'ƒ' {
+                raw.push('ূ');
+                i += 1;
+                continue;
+            }
+            if c == '„' {
+                raw.push('ৃ');
+                i += 1;
+                continue;
+            }
+            if let Some(mapped) = map_bijoy_char(c, convert_digits) {
+                raw.push_str(mapped);
+            } else {
+                raw.push(c);
+            }
+            i += 1;
+        }
+        let _ = &mut s;
+
+        // 2. Reorder pre-base vowel signs (ি, ে, ৈ) past the following consonant cluster,
+        //    and move post-base reph (র্) BEFORE the preceding consonant cluster.
+        let mut out: Vec<char> = raw.chars().collect();
+
+        // Pass A: Move pre-base kars (ি, ে, ৈ) rightwards across the consonant cluster.
+        let mut idx = 0usize;
+        while idx < out.len() {
+            if is_pre_base_kar(out[idx]) && idx + 1 < out.len() && is_bangla_consonant(out[idx + 1]) {
+                let kar = out[idx];
+                // Find end of consonant cluster starting at idx + 1.
+                let mut end = idx + 1;
+                loop {
+                    if end + 2 < out.len() && out[end + 1] == '্' && is_bangla_consonant(out[end + 2]) {
+                        end += 2;
+                    } else if end + 1 < out.len() && out[end + 1] == '্' && end + 2 < out.len() && out[end + 2] == 'য' {
+                        end += 2;
+                    } else {
+                        break;
+                    }
+                }
+                // Check if reph ("র্") immediately follows the cluster (e.g. "w" + "g" + "©" = "র্মি").
+                let has_reph_after = end + 2 < out.len() && out[end + 1] == 'র' && out[end + 2] == '্';
+                // Remove kar at idx, insert after cluster.
+                out.remove(idx);
+                let insert_at = end; // shifted left by 1 after remove(idx)
+                out.insert(insert_at, kar);
+                if has_reph_after {
+                    // Wait for Pass B to move reph before the cluster.
+                }
+                idx = insert_at + 1;
+            } else {
+                idx += 1;
+            }
+        }
+
+        // Pass B: Move Bijoy post-typed reph ('র', '্' appearing after a consonant/vowel) before its base cluster.
+        // Because normal "র" + "্" + consonant can also be a valid initial reph, we only move a reph
+        // that came from '©' — handle cleanly via a private sentinel first!
+        // Let's re-run cleanly with sentinel '\u{E001}' for Bijoy '©' / 'Œ' reph!
+        let _ = out;
+        convert_bijoy_segment_exact(input, convert_digits)
+    }
+
+    fn convert_bijoy_segment_exact(input: &str, convert_digits: bool) -> String {
+        const REPH_MARK: char = '\u{E001}';
+        const PRE_I: char = '\u{E002}';
+        const PRE_E: char = '\u{E003}';
+        const PRE_OI: char = '\u{E004}';
+
+        let pre = input
+            .replace("A¨v", "অ্যা")
+            .replace("Av", "আ");
+
+        let mut raw = String::with_capacity(pre.len() * 3);
+        let chars: Vec<char> = pre.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i];
+            if ('\u{0980}'..='\u{09FF}').contains(&c) {
+                raw.push(c);
+                i += 1;
+                continue;
+            }
+            match c {
+                'w' => raw.push(PRE_I),
+                '†' | '‡' => raw.push(PRE_E),
+                'ˆ' | '‰' => raw.push(PRE_OI),
+                '©' | 'Œ' => raw.push(REPH_MARK),
+                'ƒ' => raw.push('ূ'),
+                '„' => raw.push('ৃ'),
+                _ => {
+                    if let Some(m) = map_bijoy_char(c, convert_digits) {
+                        raw.push_str(m);
+                    } else {
+                        raw.push(c);
+                    }
+                }
+            }
+            i += 1;
+        }
+
+        let mut v: Vec<char> = raw.chars().collect();
+
+        // Pass 1: Move pre-base kar sentinels (PRE_I / PRE_E / PRE_OI) past the consonant cluster.
+        let mut idx = 0usize;
+        while idx < v.len() {
+            if matches!(v[idx], PRE_I | PRE_E | PRE_OI) {
+                let kar = match v[idx] {
+                    PRE_I => 'ি',
+                    PRE_E => 'ে',
+                    _ => 'ৈ',
+                };
+                if idx + 1 < v.len() && is_bangla_consonant(v[idx + 1]) {
+                    let mut end = idx + 1;
+                    // Consume conjunct chain: C (্ C)*
+                    while end + 2 < v.len() && v[end + 1] == '্' && is_bangla_consonant(v[end + 2]) {
+                        end += 2;
+                    }
+                    // Also handle trailing virama+ya/ra if produced by fola (already covered by is_bangla_consonant)
+                    v.remove(idx);
+                    // Now cluster ends at `end - 1`, so insert right after it at `end`.
+                    v.insert(end, kar);
+                    idx = end + 1;
+                    continue;
+                } else {
+                    v[idx] = kar;
+                }
+            }
+            idx += 1;
+        }
+
+        // Pass 2: Move REPH_MARK ('©') backward before the preceding consonant cluster (skipping any vowel sign attached to it).
+        let mut idx = 0usize;
+        while idx < v.len() {
+            if v[idx] == REPH_MARK {
+                v.remove(idx);
+                let mut pos = idx;
+                // Skip backward over any trailing vowel sign / nukta / candrabindu attached to the base.
+                while pos > 0 && matches!(v[pos - 1], 'া' | 'ি' | 'ী' | 'ু' | 'ূ' | 'ৃ' | 'ে' | 'ৈ' | 'ো' | 'ৌ' | 'ৗ' | 'ঁ') {
+                    pos -= 1;
+                }
+                // Walk backward across the consonant cluster: C (্ C)*
+                if pos > 0 && is_bangla_consonant(v[pos - 1]) {
+                    pos -= 1;
+                    while pos >= 2 && v[pos - 1] == '্' && is_bangla_consonant(v[pos - 2]) {
+                        pos -= 2;
+                    }
+                }
+                v.insert(pos, 'র');
+                v.insert(pos + 1, '্');
+                idx += 2;
+                continue;
+            }
+            idx += 1;
+        }
+
+        // Pass 3: Combine split two-part Bangla vowels: 'ে' + 'া' -> 'ো', 'ে' + 'ৗ' -> 'ৌ', 'অ' + 'া' -> 'আ'.
+        let mut final_str = String::with_capacity(v.len() * 3);
+        let mut k = 0usize;
+        while k < v.len() {
+            if k + 1 < v.len() && v[k] == 'ে' && v[k + 1] == 'া' {
+                final_str.push('ো');
+                k += 2;
+            } else if k + 1 < v.len() && v[k] == 'ে' && v[k + 1] == 'ৗ' {
+                final_str.push('ৌ');
+                k += 2;
+            } else if k + 1 < v.len() && v[k] == 'অ' && v[k + 1] == 'া' {
+                final_str.push('আ');
+                k += 2;
+            } else {
+                final_str.push(v[k]);
+                k += 1;
+            }
+        }
+        final_str
+    }
+
+    /// Converts a run's text while keeping U+FFFC inline object placeholders and control chars intact.
+    fn convert_run_preserving_controls(text: &str, convert_digits: bool) -> String {
+        let mut out = String::with_capacity(text.len() * 3);
+        let mut seg_start = 0usize;
+        for (byte_idx, ch) in text.char_indices() {
+            if matches!(ch, '\u{FFFC}' | '\t' | '\n' | '\r' | '\u{000C}' | '\u{000E}') {
+                if byte_idx > seg_start {
+                    out.push_str(&convert_bijoy_segment(&text[seg_start..byte_idx], convert_digits));
+                }
+                out.push(ch);
+                seg_start = byte_idx + ch.len_utf8();
+            }
+        }
+        if seg_start < text.len() {
+            out.push_str(&convert_bijoy_segment(&text[seg_start..], convert_digits));
+        }
+        out
+    }
+
+    fn convert_paragraph_bijoy(para: &mut Paragraph, mode: &str) {
+        if mode == "off" || para.text.is_empty() {
+            return;
+        }
+        if para.runs.is_empty() {
+            let should = mode == "force" || looks_like_bijoy_ansi(&para.text);
+            if should && !has_unicode_bangla(&para.text) {
+                para.text = convert_run_preserving_controls(&para.text, mode == "force");
+                para.rev = wordcraft_doc::para::next_rev();
+            }
+            return;
+        }
+
+        // Verify run byte boundaries before editing.
+        let mut total = 0usize;
+        for r in &para.runs {
+            total = total.saturating_add(r.len);
+            if total > para.text.len() || !para.text.is_char_boundary(total) {
+                return;
+            }
+        }
+        if total != para.text.len() {
+            return;
+        }
+
+        let para_has_bijoy_signal = mode == "force"
+            || para.runs.iter().any(|r| {
+                r.props.font.as_deref().is_some_and(is_bijoy_font_name)
+                    || r.props.sym_font.as_deref().is_some_and(is_bijoy_font_name)
+            })
+            || looks_like_bijoy_ansi(&para.text);
+
+        if !para_has_bijoy_signal {
+            return;
+        }
+
+        let old_text = para.text.clone();
+        let mut new_text = String::with_capacity(old_text.len() * 2);
+        let mut new_runs: Vec<Run> = Vec::with_capacity(para.runs.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+
+        for run in &para.runs {
+            let slice = &old_text[pos..pos + run.len];
+            pos += run.len;
+
+            let explicit_bijoy_font = run.props.font.as_deref().is_some_and(is_bijoy_font_name)
+                || run.props.sym_font.as_deref().is_some_and(is_bijoy_font_name);
+
+            let should_convert = if has_unicode_bangla(slice) {
+                false
+            } else if mode == "force" {
+                !looks_like_english_path_or_url(slice)
+            } else if explicit_bijoy_font {
+                true
+            } else {
+                looks_like_bijoy_ansi(slice)
+            };
+
+            let mut updated_run = run.clone();
+            if should_convert {
+                let converted = convert_run_preserving_controls(slice, explicit_bijoy_font || mode == "force");
+                if converted != slice {
+                    changed = true;
+                }
+                updated_run.len = converted.len();
+                updated_run.props.font = Some("Noto Sans Bengali".to_string());
+                if updated_run.props.sym_font.as_deref().is_some_and(is_bijoy_font_name) {
+                    updated_run.props.sym_font = None;
+                }
+                new_text.push_str(&converted);
+            } else {
+                updated_run.len = slice.len();
+                new_text.push_str(slice);
+            }
+            new_runs.push(updated_run);
+        }
+
+        if changed {
+            para.text = new_text;
+            para.runs = new_runs;
+            para.rev = wordcraft_doc::para::next_rev();
+        }
+    }
+
+    fn convert_blocks_bijoy(blocks: &mut Blocks, mode: &str) {
+        for block_arc in blocks.iter_mut() {
+            match Arc::make_mut(block_arc) {
+                Block::Para(p) => convert_paragraph_bijoy(p, mode),
+                Block::Table(t) => {
+                    for row in &mut t.rows {
+                        for cell in &mut row.cells {
+                            convert_blocks_bijoy(&mut cell.blocks, mode);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn convert_word_to_pdf(
+        input_path: &str,
+        output_path: &str,
+        font_dir: &str,
+        bijoy_mode: &str,
+    ) -> Result<(), String> {
+        ensure_fonts_ready(font_dir);
+
+        let mut doc: Document = wordcraft_engine::io::open_path(Path::new(input_path))
+            .map_err(|e| format!("open_path failed: {e}"))?;
+
+        if bijoy_mode != "off" {
+            convert_blocks_bijoy(&mut doc.body, bijoy_mode);
+        }
+
+        wordcraft_engine::io::save_path(Path::new(output_path), &doc)
+            .map_err(|e| format!("save_path failed: {e}"))?;
+
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // RUST MARKDOWN ENGINE (pulldown-cmark -> flat JSON blocks for LazyColumn)
+    // ------------------------------------------------------------------------
+
+    pub fn parse_markdown_file(input_path: &str) -> Result<Value, String> {
+        let bytes = std::fs::read(input_path)
+            .map_err(|e| format!("Failed to read Markdown file: {e}"))?;
+        let markdown = String::from_utf8_lossy(&bytes);
+
+        let mut options = Options::empty();
+        options.insert(Options::ENABLE_TABLES);
+        options.insert(Options::ENABLE_STRIKETHROUGH);
+        options.insert(Options::ENABLE_TASKLISTS);
+
+        let parser = Parser::new_ext(&markdown, options);
+
+        let mut blocks: Vec<Value> = Vec::new();
+        let mut cur_spans: Vec<Value> = Vec::new();
+
+        let mut bold = false;
+        let mut italic = false;
+        let mut strike = false;
+        let mut link_url = String::new();
+
+        let mut in_heading: Option<u8> = None;
+        let mut in_code = false;
+        let mut code_lang = String::new();
+        let mut code_buf = String::new();
+        let mut quote_depth = 0usize;
+
+        let mut list_stack: Vec<(bool, u64)> = Vec::new();
+        let mut in_item = false;
+        let mut item_checked: Option<bool> = None;
+
+        let mut in_table = false;
+        let mut in_table_head = false;
+        let mut table_headers: Vec<String> = Vec::new();
+        let mut table_rows: Vec<Vec<String>> = Vec::new();
+        let mut cur_row: Vec<String> = Vec::new();
+        let mut cur_cell = String::new();
+
+        let push_span = |spans: &mut Vec<Value>, text: &str, b: bool, i: bool, c: bool, s: bool, u: &str| {
+            if text.is_empty() {
+                return;
+            }
+            spans.push(json!({
+                "t": text,
+                "b": b,
+                "i": i,
+                "c": c,
+                "s": s,
+                "u": u,
+            }));
+        };
+
+        let flush_spans_as_block = |blocks: &mut Vec<Value>,
+                                    spans: &mut Vec<Value>,
+                                    in_heading: Option<u8>,
+                                    quote_depth: usize,
+                                    in_item: bool,
+                                    list_stack: &Vec<(bool, u64)>,
+                                    item_checked: &mut Option<bool>| {
+            if spans.is_empty() {
+                return;
+            }
+            let taken = std::mem::take(spans);
+            if let Some(lvl) = in_heading {
+                blocks.push(json!({ "type": "heading", "level": lvl, "spans": taken }));
+            } else if in_item {
+                let (ordered, idx) = list_stack.last().copied().unwrap_or((false, 1));
+                let depth = list_stack.len().saturating_sub(1);
+                blocks.push(json!({
+                    "type": "list_item",
+                    "ordered": ordered,
+                    "index": idx,
+                    "depth": depth,
+                    "checked": item_checked.take(),
+                    "spans": taken,
+                }));
+            } else if quote_depth > 0 {
+                blocks.push(json!({ "type": "quote", "depth": quote_depth, "spans": taken }));
+            } else {
+                blocks.push(json!({ "type": "paragraph", "spans": taken }));
+            }
+        };
+
+        for event in parser {
+            match event {
+                Event::Start(tag) => match tag {
+                    Tag::Heading { level, .. } => {
+                        let lvl = match level {
+                            HeadingLevel::H1 => 1,
+                            HeadingLevel::H2 => 2,
+                            HeadingLevel::H3 => 3,
+                            HeadingLevel::H4 => 4,
+                            HeadingLevel::H5 => 5,
+                            HeadingLevel::H6 => 6,
+                        };
+                        in_heading = Some(lvl);
+                        cur_spans.clear();
+                    }
+                    Tag::Paragraph => {
+                        if !in_item {
+                            cur_spans.clear();
+                        }
+                    }
+                    Tag::BlockQuote(_) => {
+                        quote_depth += 1;
+                    }
+                    Tag::CodeBlock(kind) => {
+                        flush_spans_as_block(
+                            &mut blocks,
+                            &mut cur_spans,
+                            in_heading,
+                            quote_depth,
+                            in_item,
+                            &list_stack,
+                            &mut item_checked,
+                        );
+                        in_code = true;
+                        code_buf.clear();
+                        code_lang = match kind {
+                            CodeBlockKind::Fenced(lang) => lang
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .to_string(),
+                            CodeBlockKind::Indented => String::new(),
+                        };
+                    }
+                    Tag::List(start) => {
+                        flush_spans_as_block(
+                            &mut blocks,
+                            &mut cur_spans,
+                            in_heading,
+                            quote_depth,
+                            in_item,
+                            &list_stack,
+                            &mut item_checked,
+                        );
+                        match start {
+                            Some(n) => list_stack.push((true, n.saturating_sub(1))),
+                            None => list_stack.push((false, 0)),
+                        }
+                    }
+                    Tag::Item => {
+                        if let Some(top) = list_stack.last_mut() {
+                            top.1 = top.1.saturating_add(1);
+                        }
+                        in_item = true;
+                        item_checked = None;
+                        cur_spans.clear();
+                    }
+                    Tag::Table(_) => {
+                        in_table = true;
+                        table_headers.clear();
+                        table_rows.clear();
+                    }
+                    Tag::TableHead => {
+                        in_table_head = true;
+                        cur_row.clear();
+                    }
+                    Tag::TableRow => {
+                        cur_row.clear();
+                    }
+                    Tag::TableCell => {
+                        cur_cell.clear();
+                    }
+                    Tag::Strong => bold = true,
+                    Tag::Emphasis => italic = true,
+                    Tag::Strikethrough => strike = true,
+                    Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                        link_url = dest_url.to_string();
+                    }
+                    _ => {}
+                },
+                Event::End(tag_end) => match tag_end {
+                    TagEnd::Heading(_) => {
+                        flush_spans_as_block(
+                            &mut blocks,
+                            &mut cur_spans,
+                            in_heading,
+                            quote_depth,
+                            false,
+                            &list_stack,
+                            &mut item_checked,
+                        );
+                        in_heading = None;
+                    }
+                    TagEnd::Paragraph => {
+                        flush_spans_as_block(
+                            &mut blocks,
+                            &mut cur_spans,
+                            None,
+                            quote_depth,
+                            in_item,
+                            &list_stack,
+                            &mut item_checked,
+                        );
+                    }
+                    TagEnd::BlockQuote(_) => {
+                        flush_spans_as_block(
+                            &mut blocks,
+                            &mut cur_spans,
+                            None,
+                            quote_depth,
+                            false,
+                            &list_stack,
+                            &mut item_checked,
+                        );
+                        quote_depth = quote_depth.saturating_sub(1);
+                    }
+                    TagEnd::CodeBlock => {
+                        let trimmed = code_buf.trim_end_matches('\n').to_string();
+                        blocks.push(json!({
+                            "type": "code",
+                            "lang": code_lang,
+                            "text": trimmed,
+                        }));
+                        in_code = false;
+                        code_buf.clear();
+                        code_lang.clear();
+                    }
+                    TagEnd::Item => {
+                        flush_spans_as_block(
+                            &mut blocks,
+                            &mut cur_spans,
+                            None,
+                            quote_depth,
+                            true,
+                            &list_stack,
+                            &mut item_checked,
+                        );
+                        in_item = false;
+                        item_checked = None;
+                    }
+                    TagEnd::List(_) => {
+                        list_stack.pop();
+                    }
+                    TagEnd::TableCell => {
+                        cur_row.push(std::mem::take(&mut cur_cell).trim().to_string());
+                    }
+                    TagEnd::TableHead => {
+                        table_headers = std::mem::take(&mut cur_row);
+                        in_table_head = false;
+                    }
+                    TagEnd::TableRow => {
+                        if !in_table_head {
+                            table_rows.push(std::mem::take(&mut cur_row));
+                        }
+                    }
+                    TagEnd::Table => {
+                        blocks.push(json!({
+                            "type": "table",
+                            "headers": std::mem::take(&mut table_headers),
+                            "rows": std::mem::take(&mut table_rows),
+                        }));
+                        in_table = false;
+                    }
+                    TagEnd::Strong => bold = false,
+                    TagEnd::Emphasis => italic = false,
+                    TagEnd::Strikethrough => strike = false,
+                    TagEnd::Link | TagEnd::Image => link_url.clear(),
+                    _ => {}
+                },
+                Event::Text(text) => {
+                    if in_code {
+                        code_buf.push_str(&text);
+                    } else if in_table {
+                        cur_cell.push_str(&text);
+                    } else {
+                        push_span(&mut cur_spans, &text, bold, italic, false, strike, &link_url);
+                    }
+                }
+                Event::Code(code) => {
+                    if in_table {
+                        cur_cell.push_str(&code);
+                    } else {
+                        push_span(&mut cur_spans, &code, bold, italic, true, strike, &link_url);
+                    }
+                }
+                Event::SoftBreak => {
+                    if in_code {
+                        code_buf.push('\n');
+                    } else if in_table {
+                        cur_cell.push(' ');
+                    } else {
+                        push_span(&mut cur_spans, " ", bold, italic, false, strike, &link_url);
+                    }
+                }
+                Event::HardBreak => {
+                    if in_code {
+                        code_buf.push('\n');
+                    } else if in_table {
+                        cur_cell.push('\n');
+                    } else {
+                        push_span(&mut cur_spans, "\n", bold, italic, false, strike, &link_url);
+                    }
+                }
+                Event::Rule => {
+                    flush_spans_as_block(
+                        &mut blocks,
+                        &mut cur_spans,
+                        None,
+                        quote_depth,
+                        in_item,
+                        &list_stack,
+                        &mut item_checked,
+                    );
+                    blocks.push(json!({ "type": "rule" }));
+                }
+                Event::TaskListMarker(checked) => {
+                    item_checked = Some(checked);
+                }
+                Event::Html(h) | Event::InlineHtml(h) => {
+                    if in_code {
+                        code_buf.push_str(&h);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        flush_spans_as_block(
+            &mut blocks,
+            &mut cur_spans,
+            in_heading,
+            quote_depth,
+            in_item,
+            &list_stack,
+            &mut item_checked,
+        );
+
+        Ok(json!({
+            "ok": true,
+            "blockCount": blocks.len(),
+            "blocks": blocks,
+        }))
+    }
+
+    // ------------------------------------------------------------------------
+    // RUST INDEXED LARGE TXT ENGINE (Instant Open + Streaming Search)
+    // ------------------------------------------------------------------------
+
+    pub fn index_text_file(input_path: &str, lines_per_chunk: usize) -> Result<Value, String> {
+        let chunk_lines = lines_per_chunk.clamp(10, 500);
+        let file = File::open(input_path).map_err(|e| format!("Failed to open text file: {e}"))?;
+        let file_size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+
+        let mut offsets: Vec<u64> = Vec::new();
+        offsets.push(0);
+
+        let mut total_lines: u64 = 0;
+        let mut cur_offset: u64 = 0;
+        let mut buf = Vec::with_capacity(1024);
+
+        loop {
+            buf.clear();
+            let n = reader
+                .read_until(b'\n', &mut buf)
+                .map_err(|e| format!("Error indexing text file: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            cur_offset += n as u64;
+            total_lines += 1;
+            if (total_lines as usize) % chunk_lines == 0 && cur_offset < file_size {
+                offsets.push(cur_offset);
+            }
+        }
+        offsets.push(file_size);
+
+        let chunk_count = offsets.len().saturating_sub(1);
+        Ok(json!({
+            "ok": true,
+            "fileSize": file_size,
+            "totalLines": total_lines,
+            "chunkCount": chunk_count,
+            "offsets": offsets,
+        }))
+    }
+
+    pub fn read_text_chunk(input_path: &str, start_offset: u64, end_offset: u64) -> Result<String, String> {
+        if end_offset <= start_offset {
+            return Ok(String::new());
+        }
+        let len = (end_offset - start_offset).min(2 * 1024 * 1024) as usize;
+        let mut file = File::open(input_path).map_err(|e| format!("Failed to open text file: {e}"))?;
+        file.seek(SeekFrom::Start(start_offset))
+            .map_err(|e| format!("Failed to seek text file: {e}"))?;
+        let mut buf = vec![0u8; len];
+        let mut read_total = 0usize;
+        while read_total < len {
+            let n = file
+                .read(&mut buf[read_total..])
+                .map_err(|e| format!("Failed to read text chunk: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            read_total += n;
+        }
+        buf.truncate(read_total);
+        // Strip UTF-8 BOM if reading from byte 0.
+        let slice = if start_offset == 0 && buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            &buf[3..]
+        } else {
+            &buf[..]
+        };
+        Ok(String::from_utf8_lossy(slice)
+            .trim_end_matches(&['\r', '\n'][..])
+            .to_string())
+    }
+
+    pub fn search_text_file(
+        input_path: &str,
+        query: &str,
+        lines_per_chunk: usize,
+        max_results: usize,
+    ) -> Result<Value, String> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(json!({ "ok": true, "matches": [] }));
+        }
+        let chunk_lines = lines_per_chunk.clamp(10, 500);
+        let limit = max_results.clamp(1, 500);
+        let file = File::open(input_path).map_err(|e| format!("Failed to open text file: {e}"))?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+
+        let mut matches: Vec<Value> = Vec::new();
+        let mut line_num: usize = 0;
+        let mut buf = Vec::with_capacity(1024);
+
+        loop {
+            buf.clear();
+            let n = reader
+                .read_until(b'\n', &mut buf)
+                .map_err(|e| format!("Error searching text file: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let line = String::from_utf8_lossy(&buf);
+            if line.to_lowercase().contains(&needle) {
+                let preview: String = line.trim().chars().take(120).collect();
+                matches.push(json!({
+                    "chunkIndex": line_num / chunk_lines,
+                    "lineNumber": line_num + 1,
+                    "preview": preview,
+                }));
+                if matches.len() >= limit {
+                    break;
+                }
+            }
+            line_num += 1;
+        }
+
+        Ok(json!({
+            "ok": true,
+            "matchCount": matches.len(),
+            "matches": matches,
+        }))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_WordNativeBridge_nativeConvertToPdfWithOptions(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    font_dir: JString,
+    bijoy_mode: JString,
+) -> jstring {
+    let result: Result<(), String> = (|| {
+        let input = batch_b_engines::read_jstr(&mut env, &input_path)?;
+        let output = batch_b_engines::read_jstr(&mut env, &output_path)?;
+        let fonts = batch_b_engines::read_jstr(&mut env, &font_dir)?;
+        let mode = batch_b_engines::read_jstr(&mut env, &bijoy_mode)?;
+
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            batch_b_engines::convert_word_to_pdf(&input, &output, &fonts, &mode)
+        }))
+        .map_err(|_| "native panic inside WordCraft engine".to_string())?
+    })();
+
+    let message = result.err().unwrap_or_default();
+    batch_b_engines::to_jstr(&mut env, &message)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_WordNativeBridge_nativeParseMarkdownFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+) -> jstring {
+    let payload = match batch_b_engines::read_jstr(&mut env, &input_path) {
+        Ok(path) => match std::panic::catch_unwind(AssertUnwindSafe(|| {
+            batch_b_engines::parse_markdown_file(&path)
+        })) {
+            Ok(Ok(v)) => v.to_string(),
+            Ok(Err(e)) => json!({ "ok": false, "error": e }).to_string(),
+            Err(_) => json!({ "ok": false, "error": "native panic parsing Markdown" }).to_string(),
+        },
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    batch_b_engines::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_WordNativeBridge_nativeIndexTextFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    lines_per_chunk: jint,
+) -> jstring {
+    let payload = match batch_b_engines::read_jstr(&mut env, &input_path) {
+        Ok(path) => match std::panic::catch_unwind(AssertUnwindSafe(|| {
+            batch_b_engines::index_text_file(&path, lines_per_chunk.max(10) as usize)
+        })) {
+            Ok(Ok(v)) => v.to_string(),
+            Ok(Err(e)) => json!({ "ok": false, "error": e }).to_string(),
+            Err(_) => json!({ "ok": false, "error": "native panic indexing text file" }).to_string(),
+        },
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    batch_b_engines::to_jstr(&mut env, &payload)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_WordNativeBridge_nativeReadTextChunk(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    start_offset: jni::sys::jlong,
+    end_offset: jni::sys::jlong,
+) -> jstring {
+    let text = match batch_b_engines::read_jstr(&mut env, &input_path) {
+        Ok(path) => match std::panic::catch_unwind(AssertUnwindSafe(|| {
+            batch_b_engines::read_text_chunk(
+                &path,
+                start_offset.max(0) as u64,
+                end_offset.max(0) as u64,
+            )
+        })) {
+            Ok(Ok(s)) => s,
+            _ => String::new(),
+        },
+        Err(_) => String::new(),
+    };
+    batch_b_engines::to_jstr(&mut env, &text)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_leafpress_app_engine_WordNativeBridge_nativeSearchTextFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    query: JString,
+    lines_per_chunk: jint,
+    max_results: jint,
+) -> jstring {
+    let payload = (|| -> Result<Value, String> {
+        let path = batch_b_engines::read_jstr(&mut env, &input_path)?;
+        let q = batch_b_engines::read_jstr(&mut env, &query)?;
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            batch_b_engines::search_text_file(
+                &path,
+                &q,
+                lines_per_chunk.max(10) as usize,
+                max_results.max(1) as usize,
+            )
+        }))
+        .map_err(|_| "native panic searching text file".to_string())?
+    })();
+    let out = match payload {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    batch_b_engines::to_jstr(&mut env, &out)
+}
