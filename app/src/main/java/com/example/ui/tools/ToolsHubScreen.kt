@@ -23,10 +23,12 @@ import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +71,8 @@ fun ToolsHubScreen(
     onOpenWatermark: () -> Unit = {},
     onOpenPageNumbers: () -> Unit = {},
     onOpenLockUnlock: () -> Unit = {},
+    onOpenFillAndSign: () -> Unit = {},
+    onOpenRedactPdf: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
@@ -102,6 +106,36 @@ fun ToolsHubScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_fill_sign),
+                        subtitle = stringResource(R.string.action_fill_sign_sub),
+                        icon = Icons.Filled.Draw,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = onOpenFillAndSign,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_fill_sign")
+                    )
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_redact_pdf),
+                        subtitle = stringResource(R.string.action_redact_pdf_sub),
+                        icon = Icons.Filled.Security,
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        onClick = onOpenRedactPdf,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_redact_pdf")
+                    )
+                }
             }
 
             item {

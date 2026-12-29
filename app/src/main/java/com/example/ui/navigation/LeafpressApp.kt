@@ -83,6 +83,7 @@ import com.example.ui.settings.AppearanceSettingsScreen
 import com.example.ui.spreadsheet.SpreadsheetReaderScreen
 import com.example.ui.tools.CombineScreen
 import com.example.ui.tools.CompressScreen
+import com.example.ui.tools.FillAndSignScreen
 import com.example.ui.tools.LockUnlockPdfScreen
 import com.example.ui.tools.MergeScreen
 import com.example.ui.tools.NUpPdfScreen
@@ -90,6 +91,7 @@ import com.example.ui.tools.PageNumbersPdfScreen
 import com.example.ui.tools.SplitScreen
 import com.example.ui.tools.ToolsHubScreen
 import com.example.ui.tools.ToolsViewModel
+import com.example.ui.tools.TrueRedactScreen
 import com.example.ui.tools.WatermarkPdfScreen
 import kotlinx.serialization.Serializable
 
@@ -200,6 +202,18 @@ data class LockUnlockRoute(
     val displayName: String
 )
 
+@Serializable
+data class FillAndSignRoute(
+    val uriString: String,
+    val displayName: String
+)
+
+@Serializable
+data class RedactPdfRoute(
+    val uriString: String,
+    val displayName: String
+)
+
 private enum class HubDestination(
     val tabIndex: Int,
     val labelRes: Int,
@@ -237,7 +251,9 @@ private enum class PendingPdfPickerAction {
     OPEN_NUP,
     OPEN_WATERMARK,
     OPEN_PAGE_NUMBERS,
-    OPEN_LOCK_UNLOCK
+    OPEN_LOCK_UNLOCK,
+    OPEN_FILL_SIGN,
+    OPEN_REDACT
 }
 
 private val WORD_MIME_TYPES = arrayOf(
@@ -414,6 +430,12 @@ fun LeafpressApp(
                     )
                     PendingPdfPickerAction.OPEN_LOCK_UNLOCK -> navController.navigate(
                         LockUnlockRoute(doc.uriString, doc.displayName)
+                    )
+                    PendingPdfPickerAction.OPEN_FILL_SIGN -> navController.navigate(
+                        FillAndSignRoute(doc.uriString, doc.displayName)
+                    )
+                    PendingPdfPickerAction.OPEN_REDACT -> navController.navigate(
+                        RedactPdfRoute(doc.uriString, doc.displayName)
                     )
                 }
             }
@@ -680,7 +702,9 @@ fun LeafpressApp(
                                         onOpenNUp = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_NUP) },
                                         onOpenWatermark = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_WATERMARK) },
                                         onOpenPageNumbers = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_PAGE_NUMBERS) },
-                                        onOpenLockUnlock = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_LOCK_UNLOCK) }
+                                        onOpenLockUnlock = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_LOCK_UNLOCK) },
+                                        onOpenFillAndSign = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_FILL_SIGN) },
+                                        onOpenRedactPdf = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_REDACT) }
                                     )
                                 }
                             }
@@ -784,6 +808,28 @@ fun LeafpressApp(
                     )
                 }
 
+                composable<FillAndSignRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<FillAndSignRoute>()
+                    FillAndSignScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        repository = container.documentRepository,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
+                composable<RedactPdfRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<RedactPdfRoute>()
+                    TrueRedactScreen(
+                        uriString = route.uriString,
+                        displayName = route.displayName,
+                        repository = container.documentRepository,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
                 // Studio PDF Viewer (full tools: Annotate, Organize, Crop)
                 composable<PdfViewerRoute> { backStackEntry ->
                     val route = backStackEntry.toRoute<PdfViewerRoute>()
@@ -813,6 +859,12 @@ fun LeafpressApp(
                         },
                         onOpenCrop = { uri, name, pageIdx ->
                             navController.navigate(CropRoute(uri, name, pageIdx))
+                        },
+                        onOpenFillAndSign = { uri, name ->
+                            navController.navigate(FillAndSignRoute(uri, name))
+                        },
+                        onOpenRedactPdf = { uri, name ->
+                            navController.navigate(RedactPdfRoute(uri, name))
                         }
                     )
                 }
@@ -1061,6 +1113,8 @@ fun LeafpressApp(
                 PendingPdfPickerAction.OPEN_WATERMARK -> "Select a PDF to Watermark"
                 PendingPdfPickerAction.OPEN_PAGE_NUMBERS -> "Select a PDF for Page Numbers"
                 PendingPdfPickerAction.OPEN_LOCK_UNLOCK -> "Select a PDF to Lock or Unlock"
+                PendingPdfPickerAction.OPEN_FILL_SIGN -> "Select a PDF to Fill & Sign"
+                PendingPdfPickerAction.OPEN_REDACT -> "Select a PDF to Redact"
                 PendingPdfPickerAction.OPEN_VIEWER -> "Select a PDF"
             }
             SelectPdfBottomSheet(
@@ -1086,6 +1140,10 @@ fun LeafpressApp(
                             navController.navigate(PageNumbersRoute(pdf.uriString, pdf.displayName))
                         PendingPdfPickerAction.OPEN_LOCK_UNLOCK ->
                             navController.navigate(LockUnlockRoute(pdf.uriString, pdf.displayName))
+                        PendingPdfPickerAction.OPEN_FILL_SIGN ->
+                            navController.navigate(FillAndSignRoute(pdf.uriString, pdf.displayName))
+                        PendingPdfPickerAction.OPEN_REDACT ->
+                            navController.navigate(RedactPdfRoute(pdf.uriString, pdf.displayName))
                         PendingPdfPickerAction.OPEN_VIEWER ->
                             openDocument(pdf)
                     }

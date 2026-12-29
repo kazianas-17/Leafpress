@@ -490,4 +490,142 @@ object PdfNativeBridge {
             }
         }
     }
+
+    // ---- Phase 2 PDF Tools: Fill & Sign + True Redact (lopdf JNI) ----
+
+    @JvmStatic
+    private external fun nativeApplyFillAndSign(
+        inputPath: String,
+        outputPath: String,
+        optionsJson: String
+    ): String
+
+    @JvmStatic
+    private external fun nativeApplyTrueRedactions(
+        inputPath: String,
+        outputPath: String,
+        optionsJson: String
+    ): String
+
+    data class FillAndSignResult(
+        val ok: Boolean,
+        val stampedCount: Int = 0,
+        val touchedPages: Int = 0,
+        val wrongPassword: Boolean = false,
+        val error: String? = null
+    )
+
+    data class RedactResult(
+        val ok: Boolean,
+        val redactedPages: Int = 0,
+        val removedAnnots: Int = 0,
+        val removedFormFields: Int = 0,
+        val removedObjects: Int = 0,
+        val metadataScrubbed: Boolean = false,
+        val wrongPassword: Boolean = false,
+        val error: String? = null
+    )
+
+    /**
+     * Writes [bitmap] with an 8-byte little-endian `(width: Int, height: Int)` header followed by
+     * raw unpremultiplied `R, G, B, A` bytes matching Rust's `embed_rgba_xobject`.
+     */
+    fun writeBitmapAsRgbaFile(bitmap: Bitmap, outFile: File) {
+        writeBitmapToRawRgbaFile(bitmap, outFile)
+    }
+
+    suspend fun applyFillAndSign(
+        inputFile: File,
+        outputFile: File,
+        optionsJson: String
+    ): FillAndSignResult = withContext(Dispatchers.IO) {
+        if (!isAvailable) {
+            return@withContext FillAndSignResult(ok = false, error = ENGINE_UNAVAILABLE_MSG)
+        }
+        outputFile.parentFile?.mkdirs()
+        val raw = runCatching {
+            nativeApplyFillAndSign(inputFile.absolutePath, outputFile.absolutePath, optionsJson)
+        }.getOrElse { t ->
+            outputFile.delete()
+            return@withContext FillAndSignResult(
+                ok = false,
+                error = t.message ?: "Fill & Sign operation failed."
+            )
+        }
+        if (raw.isBlank()) {
+            outputFile.delete()
+            return@withContext FillAndSignResult(ok = false, error = "Fill & Sign returned no response.")
+        }
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: run {
+            outputFile.delete()
+            return@withContext FillAndSignResult(ok = false, error = raw)
+        }
+        val ok = obj.optBoolean("ok", false)
+        val wrongPassword = obj.optBoolean("wrongPassword", false)
+        val error = obj.optString("error").takeIf { it.isNotBlank() }
+        if (!ok) {
+            outputFile.delete()
+        } else if (!outputFile.exists() || outputFile.length() == 0L) {
+            return@withContext FillAndSignResult(
+                ok = false,
+                error = error ?: "Signed PDF output file was not created."
+            )
+        }
+        FillAndSignResult(
+            ok = ok,
+            stampedCount = obj.optInt("stampedCount", 0),
+            touchedPages = obj.optInt("touchedPages", 0),
+            wrongPassword = wrongPassword,
+            error = error
+        )
+    }
+
+    suspend fun applyTrueRedactions(
+        inputFile: File,
+        outputFile: File,
+        optionsJson: String
+    ): RedactResult = withContext(Dispatchers.IO) {
+        if (!isAvailable) {
+            return@withContext RedactResult(ok = false, error = ENGINE_UNAVAILABLE_MSG)
+        }
+        outputFile.parentFile?.mkdirs()
+        val raw = runCatching {
+            nativeApplyTrueRedactions(inputFile.absolutePath, outputFile.absolutePath, optionsJson)
+        }.getOrElse { t ->
+            outputFile.delete()
+            return@withContext RedactResult(
+                ok = false,
+                error = t.message ?: "Redaction operation failed."
+            )
+        }
+        if (raw.isBlank()) {
+            outputFile.delete()
+            return@withContext RedactResult(ok = false, error = "Redaction returned no response.")
+        }
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: run {
+            outputFile.delete()
+            return@withContext RedactResult(ok = false, error = raw)
+        }
+        val ok = obj.optBoolean("ok", false)
+        val wrongPassword = obj.optBoolean("wrongPassword", false)
+        val error = obj.optString("error").takeIf { it.isNotBlank() }
+        if (!ok) {
+            outputFile.delete()
+        } else if (!outputFile.exists() || outputFile.length() == 0L) {
+            return@withContext RedactResult(
+                ok = false,
+                error = error ?: "Redacted PDF output file was not created."
+            )
+        }
+        RedactResult(
+            ok = ok,
+            redactedPages = obj.optInt("redactedPages", 0),
+            removedAnnots = obj.optInt("removedAnnots", 0),
+            removedFormFields = obj.optInt("removedFormFields", 0),
+            removedObjects = obj.optInt("removedObjects", 0),
+            metadataScrubbed = obj.optBoolean("metadataScrubbed", false),
+            wrongPassword = wrongPassword,
+            error = error
+        )
+    }
 }

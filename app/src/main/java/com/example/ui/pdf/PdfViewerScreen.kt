@@ -44,10 +44,14 @@ import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.HorizontalFloatingToolbar
@@ -135,9 +139,12 @@ fun PdfViewerScreen(
     initialPageIndex: Int = 0,
     onBack: () -> Unit,
     onOpenOrganize: (uriString: String, displayName: String) -> Unit,
-    onOpenCrop: (uriString: String, displayName: String, pageIndex: Int) -> Unit
+    onOpenCrop: (uriString: String, displayName: String, pageIndex: Int) -> Unit,
+    onOpenFillAndSign: (uriString: String, displayName: String) -> Unit = { _, _ -> },
+    onOpenRedactPdf: (uriString: String, displayName: String) -> Unit = { _, _ -> }
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var showToolsOverflow by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPageIndex.coerceAtLeast(0))
 
@@ -431,6 +438,52 @@ fun PdfViewerScreen(
                                     imageVector = Icons.Filled.Crop,
                                     contentDescription = stringResource(R.string.cd_crop_pages)
                                 )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showToolsOverflow = true },
+                                    modifier = Modifier.testTag("viewer_more_tools_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = stringResource(R.string.cd_more_options)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showToolsOverflow,
+                                    onDismissRequest = { showToolsOverflow = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_fill_sign)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Draw, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showToolsOverflow = false
+                                            if (uiState.hasUnsavedChanges) {
+                                                showUnsavedDialog = true
+                                            } else {
+                                                onOpenFillAndSign(uiState.uriString, uiState.displayName)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("viewer_menu_fill_sign")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_redact_pdf)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Security, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showToolsOverflow = false
+                                            if (uiState.hasUnsavedChanges) {
+                                                showUnsavedDialog = true
+                                            } else {
+                                                onOpenRedactPdf(uiState.uriString, uiState.displayName)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("viewer_menu_redact_pdf")
+                                    )
+                                }
                             }
                         }
                     }

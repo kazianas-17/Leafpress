@@ -48,6 +48,10 @@
     <string name="action_page_numbers_sub">Add or remove</string>
     <string name="action_lock_unlock">Lock &amp; Unlock</string>
     <string name="action_lock_unlock_sub">Set or remove password</string>
+    <string name="action_fill_sign">Fill &amp; Sign</string>
+    <string name="action_fill_sign_sub">Sign, text, dates &amp; marks</string>
+    <string name="action_redact_pdf">Redact PDF</string>
+    <string name="action_redact_pdf_sub">Permanently black out</string>
 
     <!-- Document Actions & Dialogs -->
     <string name="cd_back">Navigate back</string>
