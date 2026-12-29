@@ -218,6 +218,7 @@ jobs:
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DLeptonica_DIR="$DEPS_DIR/lib/cmake/leptonica" \
             -DCpuFeaturesNdkCompat_DIR="$DEPS_DIR/lib/cmake/CpuFeaturesNdkCompat" \
+            -DLEPT_TIFF_RESULT:STRING=1 \
             -DCMAKE_C_FLAGS="$COMMON_FLAGS" \
             -DCMAKE_CXX_FLAGS="$COMMON_FLAGS" \
             -DBUILD_SHARED_LIBS=OFF \
