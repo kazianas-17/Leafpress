@@ -338,9 +338,12 @@ object WordNativeBridge {
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i)
             if (obj != null) {
-                list.add(parseMdSpan(obj))
+                val span = parseMdSpan(obj)
+                if (span.text.isNotEmpty()) {
+                    list.add(span)
+                }
             } else {
-                val str = arr.optString(i, "")
+                val str = if (arr.isNull(i)) "" else arr.optString(i, "")
                 if (str.isNotEmpty()) {
                     list.add(MdSpan(text = str))
                 }
@@ -350,13 +353,23 @@ object WordNativeBridge {
     }
 
     private fun parseMdSpan(obj: JSONObject): MdSpan {
+        val text = when {
+            obj.has("t") && !obj.isNull("t") -> obj.optString("t", "")
+            obj.has("text") && !obj.isNull("text") -> obj.optString("text", "")
+            else -> ""
+        }
+        val url = when {
+            obj.has("u") && !obj.isNull("u") -> obj.optString("u", "")
+            obj.has("url") && !obj.isNull("url") -> obj.optString("url", "")
+            else -> ""
+        }
         return MdSpan(
-            text = obj.optString("text", ""),
-            bold = obj.optBoolean("bold", false),
-            italic = obj.optBoolean("italic", false),
-            code = obj.optBoolean("code", false),
-            strike = obj.optBoolean("strike", false),
-            url = obj.optString("url", "")
+            text = text,
+            bold = obj.optBoolean("b", obj.optBoolean("bold", false)),
+            italic = obj.optBoolean("i", obj.optBoolean("italic", false)),
+            code = obj.optBoolean("c", obj.optBoolean("code", false)),
+            strike = obj.optBoolean("s", obj.optBoolean("strike", false)),
+            url = url
         )
     }
 

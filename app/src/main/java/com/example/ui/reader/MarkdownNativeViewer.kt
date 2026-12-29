@@ -2,6 +2,7 @@ package com.example.ui.reader
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -654,19 +655,35 @@ private fun MarkdownTableCard(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val colWidths = remember(headers, rows, colCount) {
+        List(colCount) { col ->
+            val headerLen = headers.getOrNull(col)?.length ?: 0
+            val maxRowLen = rows.maxOfOrNull { row ->
+                row.getOrNull(col)?.length ?: 0
+            } ?: 0
+            val maxChars = maxOf(headerLen, maxRowLen)
+            (maxChars * 8.5f + 28f).dp.coerceIn(96.dp, 260.dp)
+        }
+    }
+    val totalTableWidth = remember(colWidths) {
+        colWidths.fold(0.dp) { acc, w -> acc + w }
+    }
+    val tableShape = RoundedCornerShape(12.dp)
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, colorScheme.outlineVariant),
-        color = colorScheme.surface,
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(tableShape)
+            .border(1.dp, colorScheme.outlineVariant, tableShape)
+            .background(colorScheme.surface)
+            .horizontalScroll(rememberScrollState())
     ) {
-        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            Column {
+        Column(modifier = Modifier.width(totalTableWidth)) {
+            if (headers.isNotEmpty()) {
                 Row(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .background(colorScheme.surfaceContainerHigh)
-                        .padding(horizontal = 4.dp)
                 ) {
                     for (c in 0 until colCount) {
                         val cell = headers.getOrElse(c) { "" }
@@ -687,43 +704,48 @@ private fun MarkdownTableCard(
                             ),
                             inlineCodeBg = inlineCodeBg,
                             modifier = Modifier
-                                .widthIn(min = 96.dp, max = 240.dp)
-                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                .width(colWidths[c])
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         )
                     }
                 }
-                rows.forEachIndexed { rowIdx, row ->
-                    HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.7f))
-                    Row(
-                        modifier = Modifier
-                            .background(
-                                if (rowIdx % 2 == 1) colorScheme.surfaceContainerLowest
-                                else colorScheme.surface
-                            )
-                            .padding(horizontal = 4.dp)
-                    ) {
-                        for (c in 0 until colCount) {
-                            val cell = row.getOrElse(c) { "" }
-                            val annotated = remember(cell, inlineCodeColor) {
-                                buildMarkdownAnnotatedString(
-                                    input = cell,
-                                    linkStyles = linkStyles,
-                                    inlineCodeColor = inlineCodeColor,
-                                    onExternalUrl = onExternalUrl,
-                                    onInternalAnchor = onInternalAnchor
-                                )
-                            }
-                            MarkdownInlineCodeText(
-                                text = annotated,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    color = colorScheme.onSurface
-                                ),
-                                inlineCodeBg = inlineCodeBg,
-                                modifier = Modifier
-                                    .widthIn(min = 96.dp, max = 240.dp)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            }
+            rows.forEachIndexed { rowIdx, row ->
+                if (headers.isNotEmpty() || rowIdx > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (rowIdx % 2 == 1) colorScheme.surfaceContainerLowest
+                            else colorScheme.surface
+                        )
+                ) {
+                    for (c in 0 until colCount) {
+                        val cell = row.getOrElse(c) { "" }
+                        val annotated = remember(cell, inlineCodeColor) {
+                            buildMarkdownAnnotatedString(
+                                input = cell,
+                                linkStyles = linkStyles,
+                                inlineCodeColor = inlineCodeColor,
+                                onExternalUrl = onExternalUrl,
+                                onInternalAnchor = onInternalAnchor
                             )
                         }
+                        MarkdownInlineCodeText(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                color = colorScheme.onSurface
+                            ),
+                            inlineCodeBg = inlineCodeBg,
+                            modifier = Modifier
+                                .width(colWidths[c])
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        )
                     }
                 }
             }
