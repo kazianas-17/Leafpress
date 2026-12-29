@@ -52,6 +52,11 @@
     <string name="action_fill_sign_sub">Sign, text, dates &amp; marks</string>
     <string name="action_redact_pdf">Redact PDF</string>
     <string name="action_redact_pdf_sub">Permanently black out</string>
+    <string name="action_ocr_extract">OCR Text</string>
+    <string name="action_ocr_extract_sub">Extract English &amp; Bangla</string>
+    <string name="action_searchable_pdf">Searchable PDF</string>
+    <string name="action_searchable_pdf_sub">Add hidden OCR layer</string>
+    <string name="action_ocr_menu">OCR / Extract Text</string>
 
     <!-- Document Actions & Dialogs -->
     <string name="cd_back">Navigate back</string>

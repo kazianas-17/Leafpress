@@ -23,12 +23,14 @@ import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +75,8 @@ fun ToolsHubScreen(
     onOpenLockUnlock: () -> Unit = {},
     onOpenFillAndSign: () -> Unit = {},
     onOpenRedactPdf: () -> Unit = {},
+    onOpenOcrExtract: () -> Unit = {},
+    onOpenSearchablePdf: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
@@ -106,6 +110,36 @@ fun ToolsHubScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_ocr_extract),
+                        subtitle = stringResource(R.string.action_ocr_extract_sub),
+                        icon = Icons.Filled.DocumentScanner,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = onOpenOcrExtract,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_ocr_extract")
+                    )
+                    ToolsBentoCard(
+                        title = stringResource(R.string.action_searchable_pdf),
+                        subtitle = stringResource(R.string.action_searchable_pdf_sub),
+                        icon = Icons.Rounded.FindInPage,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onClick = onOpenSearchablePdf,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tools_bento_searchable_pdf")
+                    )
+                }
             }
 
             item {

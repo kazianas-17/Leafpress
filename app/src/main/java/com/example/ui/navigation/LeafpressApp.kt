@@ -87,6 +87,7 @@ import com.example.ui.tools.FillAndSignScreen
 import com.example.ui.tools.LockUnlockPdfScreen
 import com.example.ui.tools.MergeScreen
 import com.example.ui.tools.NUpPdfScreen
+import com.example.ui.tools.OcrScreen
 import com.example.ui.tools.PageNumbersPdfScreen
 import com.example.ui.tools.SplitScreen
 import com.example.ui.tools.ToolsHubScreen
@@ -212,6 +213,14 @@ data class FillAndSignRoute(
 data class RedactPdfRoute(
     val uriString: String,
     val displayName: String
+)
+
+@Serializable
+data class OcrRoute(
+    val uriString: String = "",
+    val displayName: String = "",
+    val initialPageIndex: Int = -1,
+    val initialMode: String = "extract"
 )
 
 private enum class HubDestination(
@@ -704,7 +713,13 @@ fun LeafpressApp(
                                         onOpenPageNumbers = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_PAGE_NUMBERS) },
                                         onOpenLockUnlock = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_LOCK_UNLOCK) },
                                         onOpenFillAndSign = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_FILL_SIGN) },
-                                        onOpenRedactPdf = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_REDACT) }
+                                        onOpenRedactPdf = { launchPdfToolPicker(PendingPdfPickerAction.OPEN_REDACT) },
+                                        onOpenOcrExtract = {
+                                            navController.navigate(OcrRoute(initialMode = "extract"))
+                                        },
+                                        onOpenSearchablePdf = {
+                                            navController.navigate(OcrRoute(initialMode = "searchable"))
+                                        }
                                     )
                                 }
                             }
@@ -830,6 +845,20 @@ fun LeafpressApp(
                     )
                 }
 
+                composable<OcrRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<OcrRoute>()
+                    OcrScreen(
+                        initialPdfUri = route.uriString,
+                        initialDisplayName = route.displayName,
+                        initialPageIndex = route.initialPageIndex,
+                        initialMode = route.initialMode,
+                        recentPdfs = recentPdfs,
+                        repository = container.documentRepository,
+                        onBack = { navController.popBackStack() },
+                        onOpenDocument = openDocument
+                    )
+                }
+
                 // Studio PDF Viewer (full tools: Annotate, Organize, Crop)
                 composable<PdfViewerRoute> { backStackEntry ->
                     val route = backStackEntry.toRoute<PdfViewerRoute>()
@@ -865,6 +894,16 @@ fun LeafpressApp(
                         },
                         onOpenRedactPdf = { uri, name ->
                             navController.navigate(RedactPdfRoute(uri, name))
+                        },
+                        onOpenOcr = { uri, name, pageIdx ->
+                            navController.navigate(
+                                OcrRoute(
+                                    uriString = uri,
+                                    displayName = name,
+                                    initialPageIndex = pageIdx,
+                                    initialMode = "extract"
+                                )
+                            )
                         }
                     )
                 }

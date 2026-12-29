@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
@@ -141,7 +142,8 @@ fun PdfViewerScreen(
     onOpenOrganize: (uriString: String, displayName: String) -> Unit,
     onOpenCrop: (uriString: String, displayName: String, pageIndex: Int) -> Unit,
     onOpenFillAndSign: (uriString: String, displayName: String) -> Unit = { _, _ -> },
-    onOpenRedactPdf: (uriString: String, displayName: String) -> Unit = { _, _ -> }
+    onOpenRedactPdf: (uriString: String, displayName: String) -> Unit = { _, _ -> },
+    onOpenOcr: (uriString: String, displayName: String, pageIndex: Int) -> Unit = { _, _, _ -> }
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showToolsOverflow by remember { mutableStateOf(false) }
@@ -482,6 +484,25 @@ fun PdfViewerScreen(
                                             }
                                         },
                                         modifier = Modifier.testTag("viewer_menu_redact_pdf")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_ocr_menu)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.DocumentScanner, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showToolsOverflow = false
+                                            if (uiState.hasUnsavedChanges) {
+                                                showUnsavedDialog = true
+                                            } else {
+                                                onOpenOcr(
+                                                    uiState.uriString,
+                                                    uiState.displayName,
+                                                    uiState.currentPageIndex
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("viewer_menu_ocr")
                                     )
                                 }
                             }
