@@ -35,6 +35,19 @@ jobs:
           else
             echo "::warning::Prebuilt WordCraft engine not found. Building APK without native Word engine."
           fi
+      
+      - name: Fetch Prebuilt OCR Engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download ocr-engine-prebuilt -p "leafpress-ocr-engine.tar.gz" -D /tmp; then
+            mkdir -p app/src/main/jniLibs
+            tar -xzf /tmp/leafpress-ocr-engine.tar.gz -C /tmp
+            cp -r /tmp/prebuilt-ocr/jniLibs/* app/src/main/jniLibs/
+            ls -lh app/src/main/jniLibs/*/libleafpress_ocr.so
+          else
+            echo "::warning::Prebuilt OCR engine not found. Building APK without native OCR engine."
+          fi
 
       - name: Build Debug APK
         run: |
