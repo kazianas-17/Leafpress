@@ -14,6 +14,8 @@ object MarkdownToHtmlConverter {
         val sb = StringBuilder()
 
         var inCodeFence = false
+        var codeFenceChar = '`'
+        var codeFenceLen = 3
         var codeFenceLang = ""
         val codeBuffer = StringBuilder()
 
@@ -41,30 +43,34 @@ object MarkdownToHtmlConverter {
             val rawLine = lines[i]
             val trimmed = rawLine.trim()
 
-            // Fenced code blocks (``` or ~~~)
-            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-                if (!inCodeFence) {
-                    closeOpenBlocks()
-                    inCodeFence = true
-                    codeFenceLang = trimmed.drop(3).trim()
-                    codeBuffer.setLength(0)
-                } else {
+            // Inside an open fenced code block: collect raw lines verbatim until matching closing fence
+            if (inCodeFence) {
+                if (isClosingFence(rawLine, codeFenceChar, codeFenceLen)) {
                     val langAttr = if (codeFenceLang.isNotBlank()) {
                         " class=\"language-${escapeHtml(codeFenceLang)}\""
                     } else ""
                     sb.append("<pre><code").append(langAttr).append(">")
-                        .append(escapeHtml(codeBuffer.toString().trimEnd('\n')))
+                        .append(escapeHtml(codeBuffer.toString().removeSuffix("\n")))
                         .append("</code></pre>\n")
                     inCodeFence = false
                     codeFenceLang = ""
                     codeBuffer.setLength(0)
+                } else {
+                    codeBuffer.append(rawLine).append('\n')
                 }
                 i++
                 continue
             }
 
-            if (inCodeFence) {
-                codeBuffer.append(rawLine).append('\n')
+            // Opening fenced code block (``` or ~~~ with up to 3 leading spaces)
+            val openingFence = parseOpeningFence(rawLine)
+            if (openingFence != null) {
+                closeOpenBlocks()
+                inCodeFence = true
+                codeFenceChar = openingFence.first
+                codeFenceLen = openingFence.second
+                codeFenceLang = openingFence.third
+                codeBuffer.setLength(0)
                 i++
                 continue
             }
@@ -173,8 +179,7 @@ object MarkdownToHtmlConverter {
             while (nextIdx < lines.size) {
                 val peek = lines[nextIdx].trim()
                 if (peek.isEmpty() ||
-                    peek.startsWith("```") ||
-                    peek.startsWith("~~~") ||
+                    parseOpeningFence(lines[nextIdx]) != null ||
                     peek.startsWith(">") ||
                     isHorizontalRule(peek) ||
                     HEADING_REGEX.matches(peek) ||
@@ -361,6 +366,42 @@ object MarkdownToHtmlConverter {
             working = working.replace("\u0000CODE${idx}\u0000", codePlaceholders[idx])
         }
         return working
+    }
+
+    private fun parseOpeningFence(line: String): Triple<Char, Int, String>? {
+        var leadingSpaces = 0
+        while (leadingSpaces < line.length && leadingSpaces <= 3 && line[leadingSpaces] == ' ') {
+            leadingSpaces++
+        }
+        if (leadingSpaces > 3 || leadingSpaces >= line.length) return null
+        val ch = line[leadingSpaces]
+        if (ch != '`' && ch != '~') return null
+        var len = 0
+        while (leadingSpaces + len < line.length && line[leadingSpaces + len] == ch) {
+            len++
+        }
+        if (len < 3) return null
+        val info = line.substring(leadingSpaces + len)
+        if (ch == '`' && info.indexOf('`') >= 0) return null
+        val lang = info.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+        return Triple(ch, len, lang)
+    }
+
+    private fun isClosingFence(line: String, fenceChar: Char, minLength: Int): Boolean {
+        var leadingSpaces = 0
+        while (leadingSpaces < line.length && leadingSpaces <= 3 && line[leadingSpaces] == ' ') {
+            leadingSpaces++
+        }
+        if (leadingSpaces > 3 || leadingSpaces >= line.length || line[leadingSpaces] != fenceChar) return false
+        var len = 0
+        while (leadingSpaces + len < line.length && line[leadingSpaces + len] == fenceChar) {
+            len++
+        }
+        if (len < minLength) return false
+        for (idx in (leadingSpaces + len) until line.length) {
+            if (!line[idx].isWhitespace()) return false
+        }
+        return true
     }
 
     private fun isHorizontalRule(trimmed: String): Boolean {

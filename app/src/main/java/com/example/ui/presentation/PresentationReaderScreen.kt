@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -66,7 +67,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -134,9 +134,14 @@ import com.example.ui.books.findActivity
 import com.example.ui.books.toggleReaderScreenOrientation
 import com.example.ui.components.DocumentTopBar
 import com.example.ui.components.ExternalLinkConfirmSheet
+import com.example.ui.components.JumpToPageDialog
+import com.example.ui.components.LeafpressFastScrubHandle
+import com.example.ui.components.LeafpressPagePill
+import com.example.ui.components.LeafpressScrubberPopover
 import com.leafpress.app.engine.DeckLinkTarget
 import com.leafpress.app.engine.DeckNativeBridge
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -205,9 +210,12 @@ fun PresentationReaderScreen(
     var presentationStartIndex by rememberSaveable { mutableIntStateOf(0) }
     var isExportingPdf by remember { mutableStateOf(false) }
 
-    // FIX 1: Track slider drag state independently from LazyListState scroll position
-    var isDraggingSlider by remember { mutableStateOf(false) }
-    var dragSlidePosition by remember { mutableFloatStateOf(0f) }
+    // Anti-accidental slide navigation state (handle drag + intentional popover)
+    var isScrubbingHandle by remember { mutableStateOf(false) }
+    var isScrubberOpen by remember { mutableStateOf(false) }
+    var showJumpDialog by remember { mutableStateOf(false) }
+    var isHandleActive by remember { mutableStateOf(true) }
+    var navActivityNonce by remember { mutableIntStateOf(0) }
 
     // FIX 2: Own orientation state across both normal viewer and fullscreen Presentation Mode
     var isLandscape by rememberSaveable {
@@ -328,10 +336,23 @@ fun PresentationReaderScreen(
             }
         }
     }
-    val displaySlideIndex = if (isDraggingSlider) {
-        dragSlidePosition.roundToInt().coerceIn(0, (slideCount - 1).coerceAtLeast(0))
-    } else {
-        visibleSlideIndex
+    // Wake right-edge fast-scrub handle while scrolling, then auto-fade after 2.5s idle
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                isHandleActive = true
+                navActivityNonce++
+            }
+        }
+    }
+    LaunchedEffect(navActivityNonce, isScrubbingHandle, isScrubberOpen) {
+        if (isScrubbingHandle || isScrubberOpen) {
+            isHandleActive = true
+        } else {
+            isHandleActive = true
+            delay(2500L)
+            isHandleActive = false
+        }
     }
 
     // FIX 8: Right-sized widths + centralized visible-first priority render scheduler
@@ -475,7 +496,13 @@ fun PresentationReaderScreen(
         }
     }
 
-    BackHandler(enabled = !isPresenting) { onBack() }
+    BackHandler(enabled = !isPresenting) {
+        if (isScrubberOpen) {
+            isScrubberOpen = false
+        } else {
+            onBack()
+        }
+    }
 
     val colorScheme = MaterialTheme.colorScheme
 
@@ -592,113 +619,78 @@ fun PresentationReaderScreen(
                             .fillMaxWidth()
                             .navigationBarsPadding()
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (slideCount > 1) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = colorScheme.primaryContainer,
-                                        modifier = Modifier.testTag("pptx_slide_counter_pill")
-                                    ) {
-                                        Text(
-                                            text = "${displaySlideIndex + 1} / $slideCount",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                    Slider(
-                                        value = if (isDraggingSlider) dragSlidePosition else visibleSlideIndex.toFloat(),
-                                        onValueChange = { newValue ->
-                                            isDraggingSlider = true
-                                            dragSlidePosition = newValue
-                                            val idx = newValue.roundToInt().coerceIn(0, slideCount - 1)
-                                            scope.launch { listState.scrollToItem(idx) }
-                                        },
-                                        onValueChangeFinished = {
-                                            isDraggingSlider = false
-                                        },
-                                        valueRange = 0f..(slideCount - 1).coerceAtLeast(1).toFloat(),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("pptx_slide_slider")
-                                    )
+                            LeafpressPagePill(
+                                currentNumber = visibleSlideIndex + 1,
+                                totalCount = slideCount,
+                                unitLabel = "Slide",
+                                testTag = "pptx_slide_counter_pill",
+                                onClick = {
+                                    isScrubberOpen = !isScrubberOpen
+                                    isHandleActive = true
+                                    navActivityNonce++
                                 }
+                            )
+
+                            Button(
+                                onClick = {
+                                    isScrubberOpen = false
+                                    presentationStartIndex = visibleSlideIndex
+                                    isPresenting = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("pptx_present_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Present",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            FilledTonalButton(
+                                onClick = {
+                                    isScrubberOpen = false
+                                    createPdfLauncher.launch(suggestedPdfExportName(displayName))
+                                },
+                                enabled = !isExportingPdf,
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("pptx_export_pdf_button")
                             ) {
-                                Button(
-                                    onClick = {
-                                        presentationStartIndex = visibleSlideIndex
-                                        isPresenting = true
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("pptx_present_button")
-                                ) {
+                                if (isExportingPdf) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
                                     Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
+                                        imageVector = Icons.Filled.PictureAsPdf,
+                                        contentDescription = "Export as PDF",
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "Present",
+                                        text = "PDF",
                                         maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
+                                        softWrap = false
                                     )
-                                }
-
-                                FilledTonalButton(
-                                    onClick = {
-                                        createPdfLauncher.launch(suggestedPdfExportName(displayName))
-                                    },
-                                    enabled = !isExportingPdf,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("pptx_export_pdf_button")
-                                ) {
-                                    if (isExportingPdf) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = "Exporting...",
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Filled.PictureAsPdf,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = "Export as PDF",
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -982,11 +974,86 @@ fun PresentationReaderScreen(
                                     }
                                 }
                             }
+
+                            // Right-edge drag-only capsule handle (anti-accidental: outside taps never jump)
+                            if (slideCount > 1 && zoomScale <= 1.05f) {
+                                LeafpressFastScrubHandle(
+                                    currentIndex = visibleSlideIndex,
+                                    totalCount = slideCount,
+                                    unitLabel = "Slide",
+                                    active = isHandleActive,
+                                    isDragging = isScrubbingHandle,
+                                    onDraggingChange = { dragging ->
+                                        isScrubbingHandle = dragging
+                                        isHandleActive = true
+                                        navActivityNonce++
+                                    },
+                                    onScrubToIndex = { targetIdx ->
+                                        scope.launch {
+                                            listState.scrollToItem(targetIdx.coerceIn(0, slideCount - 1))
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(vertical = 20.dp)
+                                )
+                            }
+
+                            // Outside-tap dismiss scrim when scrubber popover is expanded
+                            if (isScrubberOpen) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { isScrubberOpen = false }
+                                        )
+                                )
+                            }
+
+                            // Intentional floating scrubber popover expanded from the bottom pill
+                            LeafpressScrubberPopover(
+                                visible = isScrubberOpen,
+                                currentIndex = visibleSlideIndex,
+                                totalCount = slideCount,
+                                unitLabel = "Slide",
+                                onScrubToIndex = { targetIdx ->
+                                    scope.launch {
+                                        listState.scrollToItem(targetIdx.coerceIn(0, slideCount - 1))
+                                    }
+                                    navActivityNonce++
+                                },
+                                onOpenGoToDialog = {
+                                    isScrubberOpen = false
+                                    showJumpDialog = true
+                                },
+                                onDismiss = { isScrubberOpen = false },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showJumpDialog && slideCount > 0) {
+        JumpToPageDialog(
+            currentPageNumber = visibleSlideIndex + 1,
+            totalPages = slideCount,
+            unitLabel = "Slide",
+            onJumpToPage = { zeroBasedIdx ->
+                showJumpDialog = false
+                scope.launch {
+                    listState.scrollToItem(zeroBasedIdx.coerceIn(0, slideCount - 1))
+                }
+                navActivityNonce++
+            },
+            onDismiss = { showJumpDialog = false }
+        )
     }
 
     ExternalLinkConfirmSheet(

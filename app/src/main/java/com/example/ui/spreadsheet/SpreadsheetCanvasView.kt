@@ -980,29 +980,97 @@ private fun drawGridRegion(
         }
     }
 
-    // Layer 5: Embedded images anchored over cells
-    val visLeftPt = sheet.colLeft[c0]
-    val visRightPt = sheet.colLeft[c1 + 1]
-    val visTopPt = sheet.rowTop[r0]
-    val visBottomPt = sheet.rowTop[r1 + 1]
+    // Layer 5: Embedded images strictly fit & clipped inside their anchor cell / merge span
+    // GridImageOverlay has no toCol/toRow (oneCellAnchor), so fit neatly within the anchor cell
+    // with ~2dp inner padding, preserve aspect ratio, and clip to both anchor and quadrant bounds.
+    val padBasePx = 2f * ptToPx
     for (img in sheet.model.images) {
         if (img.row !in 0 until sheet.rowCount || img.col !in 0 until sheet.colCount) continue
-        val imgLeftPt = sheet.colLeft[img.col] + img.dxPt
-        val imgTopPt = sheet.rowTop[img.row] + img.dyPt
-        val imgRightPt = imgLeftPt + img.widthPt
-        val imgBottomPt = imgTopPt + img.heightPt
-        if (imgRightPt < visLeftPt || imgLeftPt > visRightPt || imgBottomPt < visTopPt || imgTopPt > visBottomPt) {
+        val merge = sheet.mergeAt(img.row, img.col)
+        val anchorStartRow = merge?.startRow ?: img.row
+        val anchorEndRow = merge?.endRow ?: img.row
+        val anchorStartCol = merge?.startCol ?: img.col
+        val anchorEndCol = merge?.endCol ?: img.col
+
+        // Skip images that do not overlap this quadrant pane
+        if (anchorEndRow < r0 || anchorStartRow > r1 || anchorEndCol < c0 || anchorStartCol > c1) {
             continue
         }
+
         val bmp = imageCache[img.imagePath] ?: continue
-        if (bmp.isRecycled) continue
-        val dst = RectF(
-            xShift + imgLeftPt * ptToPx,
-            yShift + imgTopPt * ptToPx,
-            xShift + imgRightPt * ptToPx,
-            yShift + imgBottomPt * ptToPx
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) continue
+
+        val anchorRect = computeCellScreenRect(
+            startRow = anchorStartRow,
+            startCol = anchorStartCol,
+            endRow = anchorEndRow,
+            endCol = anchorEndCol,
+            colLeft = sheet.colLeft,
+            rowTop = sheet.rowTop,
+            freezeRows = freezeRows,
+            freezeCols = freezeCols,
+            zoom = ptToPx,
+            scrollX = scrollXPx,
+            scrollY = scrollYPx,
+            rowHeaderW = rowHeaderW,
+            colHeaderH = colHeaderH
         )
-        canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), dst, bmpPaint)
+        val anchorW = anchorRect.width()
+        val anchorH = anchorRect.height()
+        if (anchorW <= 1f || anchorH <= 1f) continue
+
+        val clipLeft = max(regionLeftPx, anchorRect.left)
+        val clipTop = max(regionTopPx, anchorRect.top)
+        val clipRight = min(regionRightPx, anchorRect.right)
+        val clipBottom = min(regionBottomPx, anchorRect.bottom)
+        if (clipRight <= clipLeft || clipBottom <= clipTop) continue
+
+        // Clamp raw anchor offsets inside 0..95% of cell dimensions and fit cleanly inside padded box
+        val padPx = min(padBasePx, min(anchorW, anchorH) * 0.12f)
+        val anchorWidthPt = (sheet.colLeft[anchorEndCol + 1] - sheet.colLeft[anchorStartCol]).coerceAtLeast(0f)
+        val anchorHeightPt = (sheet.rowTop[anchorEndRow + 1] - sheet.rowTop[anchorStartRow]).coerceAtLeast(0f)
+        val clampedDxPx = img.dxPt.coerceIn(0f, anchorWidthPt * 0.95f) * ptToPx
+        val clampedDyPx = img.dyPt.coerceIn(0f, anchorHeightPt * 0.95f) * ptToPx
+
+        val innerLeft = anchorRect.left + padPx
+        val innerTop = anchorRect.top + padPx
+        val innerRight = anchorRect.right - padPx
+        val innerBottom = anchorRect.bottom - padPx
+        val innerW = innerRight - innerLeft
+        val innerH = innerBottom - innerTop
+        if (innerW <= 1f || innerH <= 1f) continue
+
+        // Respect small in-cell offsets when space remains, otherwise center neatly inside the full cell
+        val availLeft = (anchorRect.left + clampedDxPx).coerceIn(innerLeft, innerRight)
+        val availTop = (anchorRect.top + clampedDyPx).coerceIn(innerTop, innerBottom)
+        val availW = innerRight - availLeft
+        val availH = innerBottom - availTop
+        val useBoxLeft: Float
+        val useBoxTop: Float
+        val useBoxW: Float
+        val useBoxH: Float
+        if (availW >= innerW * 0.45f && availH >= innerH * 0.45f) {
+            useBoxLeft = availLeft
+            useBoxTop = availTop
+            useBoxW = availW
+            useBoxH = availH
+        } else {
+            useBoxLeft = innerLeft
+            useBoxTop = innerTop
+            useBoxW = innerW
+            useBoxH = innerH
+        }
+
+        val fitScale = min(useBoxW / bmp.width.toFloat(), useBoxH / bmp.height.toFloat())
+        val drawW = (bmp.width * fitScale).coerceAtLeast(1f)
+        val drawH = (bmp.height * fitScale).coerceAtLeast(1f)
+        val drawLeft = useBoxLeft + (useBoxW - drawW) / 2f
+        val drawTop = useBoxTop + (useBoxH - drawH) / 2f
+        val dst = RectF(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH)
+
+        canvas.withClip(clipLeft, clipTop, clipRight, clipBottom) {
+            canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), dst, bmpPaint)
+        }
     }
 }
 

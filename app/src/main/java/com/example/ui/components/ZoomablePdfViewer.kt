@@ -8,12 +8,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -43,11 +45,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.data.pdf.PdfPageMetadata
 import com.example.data.pdf.PdfViewportTile
 import com.leafpress.app.engine.PdfLinkTarget
@@ -79,9 +84,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -89,18 +97,17 @@ import kotlin.math.roundToInt
  * - QuickPreviewActivity
  * - PdfViewerScreen (Studio Viewer + Editor)
  * - PdfBookReaderScreen (Books Sanctuary Reader)
+ * - DocxViewerScreen (Native Word -> PDF Viewer)
  *
  * Key guarantees:
- * 1. Live container measurement (`onSizeChanged`) + `TransformOrigin(0f, 0f)` focal-point zoom math
- *    so pinching and double-tapping stay pinned directly under the user's fingers in BOTH portrait
- *    and landscape orientations.
- * 2. Cached screen-width base page bitmaps render instantly at 60fps during pinch/pan gestures,
- *    with adjacent-page prefetching cancelled immediately on fast scroll.
- * 3. Debounced (~120ms) full-DPI viewport tile rendering whenever `zoomScale > 1.15f`, clipped
- *    strictly to screen pixel dimensions so text stays razor-sharp even at 6x max zoom.
- * 4. Right-edge vertical fast-scroll slider (scrubber) for effortless navigation across 300+ pages.
- * 5. Auto-hiding interactive page number chip (long-press or tap -> Material 3 Jump-to-Page dialog)
- *    that stays hidden while quietly reading and fades out ~2.5s after scroll/scrub inactivity.
+ * 1. Centralized visible-first priority render scheduler driven by `LazyListState.layoutInfo`
+ *    so jumping directly to Page 60 renders Page 60 immediately without queueing Pages 2–59.
+ * 2. Crisp base bitmaps rendered at `min(screenWidthPx * 1.5f, 1600f)` in `ARGB_8888`.
+ * 3. Debounced (~150ms) viewport-bounded high-DPI tile re-rendering for the primary visible
+ *    page when `zoom > 1.35f`, cleared cleanly during active transforms or when zooming out.
+ * 4. Anti-accidental Leafpress navigation: compact floating `"12 / 84"` pill that opens a
+ *    deliberate scrubber popover, plus a drag-only right-edge capsule handle that auto-fades
+ *    to ~0.22f alpha when idle and never jumps on stray edge taps.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -118,6 +125,7 @@ fun ZoomablePdfViewer(
         bitmapHeightPx: Int
     ) -> PdfViewportTile?)? = null,
     onReleaseTileBitmap: (Bitmap) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER")
     onPrefetchAdjacent: (currentPage: Int, targetWidthPx: Int) -> Unit = { _, _ -> },
     suppressTileForPage: (pageIndex: Int) -> Boolean = { false },
     enableFastScroller: Boolean = true,
@@ -147,14 +155,13 @@ fun ZoomablePdfViewer(
     var panOffset by remember(docKey) { mutableStateOf(Offset.Zero) }
     var showZoomPill by remember(docKey) { mutableStateOf(false) }
 
-    // Double-buffered overscan high-DPI viewport tiles keyed by pageIndex.
-    // NEVER cleared on touch/pan/zoom start — existing crisp tiles stay projected live on screen
-    // and are swapped atomically only AFTER background rendering finishes.
-    var activeTiles by remember(docKey) { mutableStateOf<Map<Int, PdfViewportTile>>(emptyMap()) }
+    // Single viewport-bounded high-DPI tile for the primary visible zoomed page
+    var activeTile by remember(docKey) { mutableStateOf<PdfViewportTile?>(null) }
 
-    // Fast-scroll & interactive page chip visibility (hidden while quietly reading, auto-hides after ~2.5s)
-    var isNavChromeVisible by remember(docKey) { mutableStateOf(false) }
-    var isScrubbing by remember(docKey) { mutableStateOf(false) }
+    // Anti-accidental navigation UI state
+    var isHandleActive by remember(docKey) { mutableStateOf(true) }
+    var isScrubbingHandle by remember(docKey) { mutableStateOf(false) }
+    var isScrubberOpen by remember(docKey) { mutableStateOf(false) }
     var showJumpDialog by remember(docKey) { mutableStateOf(false) }
     var navActivityNonce by remember(docKey) { mutableLongStateOf(0L) }
 
@@ -166,39 +173,43 @@ fun ZoomablePdfViewer(
     val latestLoadPageLinks by rememberUpdatedState(onLoadPageLinks)
     val latestOnExternalLink by rememberUpdatedState(onExternalLinkClick)
     val latestOnInternalJump by rememberUpdatedState(onInternalPageJump)
+    val latestRenderPage by rememberUpdatedState(renderPage)
+    val latestRenderTile by rememberUpdatedState(renderViewportTile)
+    val latestReleaseTile by rememberUpdatedState(onReleaseTileBitmap)
+    val latestSuppressTile by rememberUpdatedState(suppressTileForPage)
 
     // In-memory LRU cache of PDF hyperlink rects per page
     val pageLinksCache = remember(docKey, documentVersion) {
         android.util.LruCache<Int, List<PdfPageLink>>(32)
     }
-    val latestRenderTile by rememberUpdatedState(renderViewportTile)
-    val latestReleaseTile by rememberUpdatedState(onReleaseTileBitmap)
-    val latestSuppressTile by rememberUpdatedState(suppressTileForPage)
 
     // Safely detach and recycle superseded tile bitmaps back to BitmapPool one frame after swap
-    fun scheduleReleaseTiles(oldTiles: Collection<PdfViewportTile>) {
-        if (oldTiles.isEmpty()) return
-        val toRelease = oldTiles.toList()
+    fun scheduleReleaseTile(oldTile: PdfViewportTile?) {
+        if (oldTile == null) return
         scope.launch {
             withFrameNanos { }
-            toRelease.forEach { tile -> latestReleaseTile(tile.bitmap) }
+            latestReleaseTile(oldTile.bitmap)
+        }
+    }
+
+    fun clearActiveTile() {
+        val prev = activeTile
+        if (prev != null) {
+            activeTile = null
+            scheduleReleaseTile(prev)
         }
     }
 
     DisposableEffect(docKey) {
         onDispose {
-            activeTiles.values.forEach { latestReleaseTile(it.bitmap) }
-            activeTiles = emptyMap()
+            activeTile?.let { latestReleaseTile(it.bitmap) }
+            activeTile = null
         }
     }
 
-    // Clear cached tiles only when the underlying PDF document version actually changes (e.g. after Save)
+    // Clear active tile whenever underlying document version changes (e.g., after Save)
     LaunchedEffect(docKey, documentVersion) {
-        if (activeTiles.isNotEmpty()) {
-            val stale = activeTiles.values
-            activeTiles = emptyMap()
-            scheduleReleaseTiles(stale)
-        }
+        clearActiveTile()
     }
 
     // Re-clamp pan offset cleanly whenever viewport rotates between portrait and landscape
@@ -220,9 +231,22 @@ fun ZoomablePdfViewer(
         }
     }
 
-    // Current page index & scroll signature for tile invalidation and prefetching
-    val currentPageIndex by remember {
-        derivedStateOf { listState.firstVisibleItemIndex }
+    // Sync active page index with the visible item closest to viewport center
+    val currentPageIndex by remember(pages.size) {
+        derivedStateOf {
+            val maxIdx = (pages.size - 1).coerceAtLeast(0)
+            val layoutInfo = listState.layoutInfo
+            val visible = layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) {
+                listState.firstVisibleItemIndex.coerceIn(0, maxIdx)
+            } else {
+                val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
+                visible.minByOrNull { item ->
+                    val itemCenter = item.offset + item.size / 2
+                    abs(itemCenter - viewportCenter)
+                }?.index?.coerceIn(0, maxIdx) ?: listState.firstVisibleItemIndex.coerceIn(0, maxIdx)
+            }
+        }
     }
     val scrollSignature by remember {
         derivedStateOf {
@@ -238,25 +262,89 @@ fun ZoomablePdfViewer(
         onCurrentPageChanged(currentPageIndex)
     }
 
-    // Show fast-scroll scrubber & interactive page chip ONLY when scrolling or touching the right edge;
-    // auto-hide cleanly after 2.5 seconds of inactivity so passive reading stays distraction-free.
-    LaunchedEffect(isScrolling, isScrubbing, showJumpDialog, navActivityNonce) {
-        if (isScrolling || isScrubbing || showJumpDialog) {
-            isNavChromeVisible = true
-        } else if (isNavChromeVisible) {
+    // Wake right-edge handle during scroll/drag, auto-fade back to 0.22f after 2.5s idle
+    LaunchedEffect(isScrolling, isScrubbingHandle, isScrubberOpen, showJumpDialog, navActivityNonce) {
+        if (isScrolling || isScrubbingHandle || isScrubberOpen || showJumpDialog) {
+            isHandleActive = true
+        } else {
             delay(2500L)
-            isNavChromeVisible = false
+            isHandleActive = false
         }
     }
 
     val viewportWidthPx = viewportSize.width.toFloat().coerceAtLeast(1f)
     val viewportWidthDp = with(density) { viewportSize.width.toDp() }
-    val baseRenderWidthPx = viewportSize.width.coerceIn(480, 1440)
+    val baseRenderWidthPx = remember(viewportSize.width) {
+        min(viewportSize.width * 1.5f, 1600f).roundToInt().coerceIn(480, 1600)
+    }
 
-    // Adjacent-page prefetching (currentPage - 1, currentPage + 1, currentPage + 2), cancelled on fast scroll
-    LaunchedEffect(docKey, documentVersion, currentPageIndex, baseRenderWidthPx, pages.size) {
-        if (viewportSize.width > 0 && pages.size > 1) {
-            onPrefetchAdjacent(currentPageIndex, baseRenderWidthPx)
+    // Centralized visible-first priority render scheduler driven by LazyListState.layoutInfo
+    val renderedPages = remember(docKey, documentVersion, baseRenderWidthPx) {
+        mutableStateMapOf<Int, Bitmap>()
+    }
+    val visibleIndicesFlow = remember(docKey, documentVersion) {
+        MutableStateFlow<List<Int>>(emptyList())
+    }
+
+    LaunchedEffect(docKey, documentVersion, listState) {
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.map { it.index }
+        }.collect { indices ->
+            visibleIndicesFlow.value = indices
+        }
+    }
+
+    LaunchedEffect(docKey, documentVersion, baseRenderWidthPx, pages.size, viewportSize.width) {
+        if (viewportSize.width <= 0 || pages.isEmpty()) return@LaunchedEffect
+
+        fun needsRender(idx: Int): Boolean {
+            if (idx !in pages.indices) return false
+            val existing = renderedPages[idx]
+            return existing == null || existing.isRecycled
+        }
+
+        fun pickNextPriorityPage(visible: List<Int>): Int? {
+            // 1. Always render the first unrendered currently-visible page immediately
+            val visibleCandidate = visible.firstOrNull { needsRender(it) }
+            if (visibleCandidate != null) return visibleCandidate
+
+            // 2. Only once all visible pages are rendered, quietly prefetch firstVisible - 1 and lastVisible + 1
+            if (visible.isNotEmpty()) {
+                val firstVis = visible.minOrNull() ?: 0
+                val lastVis = visible.maxOrNull() ?: 0
+                val prefetchOrder = listOf(lastVis + 1, firstVis - 1)
+                return prefetchOrder.firstOrNull { needsRender(it) }
+            }
+
+            // Fallback before first layout pass completes
+            val startIdx = listState.firstVisibleItemIndex.coerceIn(0, pages.lastIndex)
+            return if (needsRender(startIdx)) startIdx else null
+        }
+
+        while (true) {
+            ensureActive()
+            val nextIdx = pickNextPriorityPage(visibleIndicesFlow.value)
+            if (nextIdx == null) {
+                visibleIndicesFlow.first { latest -> pickNextPriorityPage(latest) != null }
+                continue
+            }
+
+            val bmp = latestRenderPage(nextIdx, baseRenderWidthPx)
+            ensureActive()
+            if (bmp != null && !bmp.isRecycled) {
+                renderedPages[nextIdx] = bmp
+
+                // Keep Compose snapshot map compact during long reading sessions
+                if (renderedPages.size > 24) {
+                    val vis = visibleIndicesFlow.value
+                    val anchor = vis.firstOrNull() ?: nextIdx
+                    val staleKeys = renderedPages.keys
+                        .filter { key -> key !in vis && abs(key - anchor) > 8 }
+                        .sortedByDescending { key -> abs(key - anchor) }
+                        .take(renderedPages.size - 20)
+                    staleKeys.forEach { renderedPages.remove(it) }
+                }
+            }
         }
     }
 
@@ -273,8 +361,9 @@ fun ZoomablePdfViewer(
         }
     }
 
-    // Double-buffered overscan high-DPI tile rendering (zero blurry flash on touch/pan/zoom).
-    // Existing sharp tiles stay visible and mapped live onto screen until background render completes.
+    // High-DPI viewport-bounded tile re-rendering for the PRIMARY visible page when zoom > 1.35f.
+    // Clears immediately on zoom <= 1.35f, page switch, or active gesture/scroll, then renders
+    // razor-sharp native-resolution pixels ~150ms after movement pauses.
     LaunchedEffect(
         docKey,
         documentVersion,
@@ -285,6 +374,8 @@ fun ZoomablePdfViewer(
         gesturesDisabled,
         pages.size
     ) {
+        clearActiveTile()
+
         val tileRenderer = latestRenderTile
         if (tileRenderer == null ||
             gesturesDisabled ||
@@ -293,73 +384,11 @@ fun ZoomablePdfViewer(
             viewportSize.height <= 0 ||
             pages.isEmpty()
         ) {
-            if (activeTiles.isNotEmpty()) {
-                val stale = activeTiles.values
-                activeTiles = emptyMap()
-                scheduleReleaseTiles(stale)
-            }
             return@LaunchedEffect
         }
 
-        // Fast check: if all currently visible pages are already covered inside their buffered
-        // overscan tiles and zoom scale stayed within 12%, do zero work and touch nothing.
-        val initialLayout = listState.layoutInfo
-        val initialViewportStart = initialLayout.viewportStartOffset
-        val initialVwPx = viewportSize.width.toFloat().coerceAtLeast(1f)
-        var needsRefresh = false
-
-        for (itemInfo in initialLayout.visibleItemsInfo) {
-            val pageIdx = itemInfo.index
-            if (pageIdx !in pages.indices) continue
-            if (latestSuppressTile(pageIdx)) {
-                if (activeTiles.containsKey(pageIdx)) {
-                    needsRefresh = true
-                    break
-                }
-                continue
-            }
-
-            val pageMeta = pages[pageIdx]
-            val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
-            val baseHeightPx = initialVwPx / aspectRatio
-            val itemTopPx = (itemInfo.offset - initialViewportStart).toFloat()
-
-            val visibleRect = PdfZoomMath.computeVisiblePageRect(
-                itemTopInLazyColumnPx = itemTopPx,
-                pageBaseWidthPx = initialVwPx,
-                pageBaseHeightPx = baseHeightPx,
-                zoomScale = zoomScale,
-                offset = panOffset,
-                viewportSize = viewportSize
-            ) ?: continue
-
-            val existing = activeTiles[pageIdx]
-            val existingNormRect = existing?.takeUnless { it.bitmap.isRecycled }?.let { tile ->
-                NormalizedPageRect(
-                    left = tile.tilePageRect.left,
-                    top = tile.tilePageRect.top,
-                    right = tile.tilePageRect.right,
-                    bottom = tile.tilePageRect.bottom
-                )
-            }
-            if (PdfZoomMath.shouldRerenderTile(
-                    existingTileRect = existingNormRect,
-                    existingTileScale = existing?.tileScale ?: 0f,
-                    visiblePageRect = visibleRect,
-                    currentScale = zoomScale
-                )
-            ) {
-                needsRefresh = true
-                break
-            }
-        }
-
-        if (!needsRefresh) {
-            return@LaunchedEffect
-        }
-
-        // Debounce ~100ms while keeping currently sharp tiles projected live on screen
-        delay(100L)
+        // Debounce ~150ms after user pauses pinching/panning/scrolling
+        delay(150L)
         ensureActive()
 
         val liveViewport = latestViewportSize
@@ -370,94 +399,72 @@ fun ZoomablePdfViewer(
         }
 
         val liveVwPx = liveViewport.width.toFloat().coerceAtLeast(1f)
+        val liveVhPx = liveViewport.height.toFloat().coerceAtLeast(1f)
         val layoutInfo = listState.layoutInfo
         val viewportStartOffset = layoutInfo.viewportStartOffset
-        val currentMap = activeTiles
-        val nextTiles = LinkedHashMap<Int, PdfViewportTile>()
-        val newlyRendered = mutableListOf<PdfViewportTile>()
 
-        try {
-            for (itemInfo in layoutInfo.visibleItemsInfo) {
-                ensureActive()
-                val pageIdx = itemInfo.index
-                if (pageIdx !in pages.indices) continue
-                if (latestSuppressTile(pageIdx)) continue
+        // Pick the primary visible PDF page with the largest visible vertical overlap inside the viewport
+        var primaryItemIdx = -1
+        var primaryItemTopPx = 0f
+        var primaryBaseHeightPx = 0f
+        var maxOverlapPx = 0f
 
-                val pageMeta = pages[pageIdx]
-                val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
-                val baseHeightPx = liveVwPx / aspectRatio
-                val itemTopPx = (itemInfo.offset - viewportStartOffset).toFloat()
+        for (itemInfo in layoutInfo.visibleItemsInfo) {
+            val pageIdx = itemInfo.index
+            if (pageIdx !in pages.indices) continue
+            if (latestSuppressTile(pageIdx)) continue
 
-                val visibleRect = PdfZoomMath.computeVisiblePageRect(
-                    itemTopInLazyColumnPx = itemTopPx,
-                    pageBaseWidthPx = liveVwPx,
-                    pageBaseHeightPx = baseHeightPx,
-                    zoomScale = liveZoom,
-                    offset = livePan,
-                    viewportSize = liveViewport
-                ) ?: continue
+            val pageMeta = pages[pageIdx]
+            val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
+            val baseHeightPx = liveVwPx / aspectRatio
+            val itemTopPx = (itemInfo.offset - viewportStartOffset).toFloat()
 
-                val existing = currentMap[pageIdx]?.takeUnless { it.bitmap.isRecycled }
-                val existingNormRect = existing?.let { tile ->
-                    NormalizedPageRect(
-                        left = tile.tilePageRect.left,
-                        top = tile.tilePageRect.top,
-                        right = tile.tilePageRect.right,
-                        bottom = tile.tilePageRect.bottom
-                    )
-                }
-
-                if (existing != null && !PdfZoomMath.shouldRerenderTile(
-                        existingTileRect = existingNormRect,
-                        existingTileScale = existing.tileScale,
-                        visiblePageRect = visibleRect,
-                        currentScale = liveZoom
-                    )
-                ) {
-                    nextTiles[pageIdx] = existing
-                    continue
-                }
-
-                val spec = PdfZoomMath.computeOverscanTileSpec(
-                    pageIndex = pageIdx,
-                    itemTopInLazyColumnPx = itemTopPx,
-                    pageBaseWidthPx = liveVwPx,
-                    pageBaseHeightPx = baseHeightPx,
-                    zoomScale = liveZoom,
-                    offset = livePan,
-                    viewportSize = liveViewport
-                ) ?: continue
-
-                val rendered = tileRenderer(
-                    spec.pageIndex,
-                    RectF(
-                        spec.tilePageRect.left,
-                        spec.tilePageRect.top,
-                        spec.tilePageRect.right,
-                        spec.tilePageRect.bottom
-                    ),
-                    spec.tileScale,
-                    spec.bitmapWidthPx,
-                    spec.bitmapHeightPx
-                )
-                if (rendered != null) {
-                    newlyRendered.add(rendered)
-                    nextTiles[pageIdx] = rendered
-                } else if (existing != null) {
-                    nextTiles[pageIdx] = existing
-                }
+            val pageScreenTop = itemTopPx * liveZoom + livePan.y
+            val pageScreenBottom = pageScreenTop + baseHeightPx * liveZoom
+            val overlapH = (min(liveVhPx, pageScreenBottom) - maxOf(0f, pageScreenTop)).coerceAtLeast(0f)
+            if (overlapH > maxOverlapPx) {
+                maxOverlapPx = overlapH
+                primaryItemIdx = pageIdx
+                primaryItemTopPx = itemTopPx
+                primaryBaseHeightPx = baseHeightPx
             }
+        }
 
+        if (primaryItemIdx < 0 || maxOverlapPx < 2f) return@LaunchedEffect
+
+        val spec = PdfZoomMath.computeViewportTileSpec(
+            pageIndex = primaryItemIdx,
+            itemTopInLazyColumnPx = primaryItemTopPx,
+            pageBaseWidthPx = liveVwPx,
+            pageBaseHeightPx = primaryBaseHeightPx,
+            zoomScale = liveZoom,
+            offset = livePan,
+            viewportSize = liveViewport
+        ) ?: return@LaunchedEffect
+
+        var rendered: PdfViewportTile? = null
+        try {
+            rendered = tileRenderer(
+                spec.pageIndex,
+                RectF(
+                    spec.tilePageRect.left,
+                    spec.tilePageRect.top,
+                    spec.tilePageRect.right,
+                    spec.tilePageRect.bottom
+                ),
+                spec.tileScale,
+                spec.bitmapWidthPx,
+                spec.bitmapHeightPx
+            )
             ensureActive()
-
-            // Atomic swap on the main thread; recycle only superseded bitmaps one frame later
-            val retainedBitmaps = nextTiles.values.map { it.bitmap }.toSet()
-            val superseded = currentMap.values.filter { it.bitmap !in retainedBitmaps }
-            activeTiles = nextTiles
-            scheduleReleaseTiles(superseded)
+            if (rendered != null) {
+                val previous = activeTile
+                activeTile = rendered
+                rendered = null
+                scheduleReleaseTile(previous)
+            }
         } catch (cancel: CancellationException) {
-            // Recycle any freshly rendered uncommitted bitmaps so rapid gestures never leak memory
-            newlyRendered.forEach { latestReleaseTile(it.bitmap) }
+            rendered?.let { latestReleaseTile(it.bitmap) }
             throw cancel
         }
     }
@@ -610,7 +617,7 @@ fun ZoomablePdfViewer(
                                                         val dest = target.pageIndex.coerceIn(0, pages.lastIndex)
                                                         zoomScale = PdfZoomMath.MIN_SCALE
                                                         panOffset = Offset.Zero
-                                                        isNavChromeVisible = true
+                                                        isHandleActive = true
                                                         navActivityNonce++
                                                         listState.animateScrollToItem(dest)
                                                         latestOnInternalJump?.invoke(dest, prev)
@@ -667,21 +674,7 @@ fun ZoomablePdfViewer(
                         val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
                         val baseHeightDp = viewportWidthDp / aspectRatio
                         val baseHeightPx = viewportWidthPx / aspectRatio
-
-                        var pageBitmap by remember(docKey, pageMeta.pageIndex) {
-                            mutableStateOf<Bitmap?>(null)
-                        }
-
-                        LaunchedEffect(
-                            docKey,
-                            documentVersion,
-                            pageMeta.pageIndex,
-                            baseRenderWidthPx
-                        ) {
-                            renderPage(pageMeta.pageIndex, baseRenderWidthPx)?.let { bmp ->
-                                pageBitmap = bmp
-                            }
-                        }
+                        val bmp = renderedPages[pageMeta.pageIndex]
 
                         Box(
                             modifier = Modifier
@@ -691,7 +684,6 @@ fun ZoomablePdfViewer(
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(pagePlaceholderBackground)
                         ) {
-                            val bmp = pageBitmap
                             if (bmp != null && !bmp.isRecycled) {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
@@ -715,8 +707,10 @@ fun ZoomablePdfViewer(
                 }
             }
 
-            // Double-Buffered Overscan High-DPI Tile Overlay projected live with zoom/pan/scroll
-            if (activeTiles.isNotEmpty() &&
+            // Razor-sharp High-DPI Viewport Tile Overlay for the primary zoomed page
+            val tile = activeTile
+            if (tile != null &&
+                !tile.bitmap.isRecycled &&
                 zoomScale > PdfZoomMath.TILE_ZOOM_THRESHOLD &&
                 !gesturesDisabled &&
                 viewportSize.width > 0
@@ -727,78 +721,70 @@ fun ZoomablePdfViewer(
                         .clipToBounds()
                 ) {
                     val layoutInfo = listState.layoutInfo
-                    val viewportStartOffset = layoutInfo.viewportStartOffset
+                    val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == tile.pageIndex }
+                        ?: return@Canvas
+                    if (tile.pageIndex !in pages.indices) return@Canvas
 
-                    for (itemInfo in layoutInfo.visibleItemsInfo) {
-                        val pageIdx = itemInfo.index
-                        if (pageIdx !in pages.indices) continue
-                        val tile = activeTiles[pageIdx] ?: continue
-                        val bmp = tile.bitmap
-                        if (bmp.isRecycled) continue
+                    val pageMeta = pages[tile.pageIndex]
+                    val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
+                    val baseHeightPx = viewportWidthPx / aspectRatio
+                    val itemTopPx = (itemInfo.offset - layoutInfo.viewportStartOffset).toFloat()
 
-                        val pageMeta = pages[pageIdx]
-                        val aspectRatio = pageMeta.aspectRatio.coerceIn(0.35f, 2.5f)
-                        val baseHeightPx = viewportWidthPx / aspectRatio
-                        val itemTopPx = (itemInfo.offset - viewportStartOffset).toFloat()
+                    val projected = PdfZoomMath.projectTileToScreen(
+                        tilePageRect = NormalizedPageRect(
+                            left = tile.tilePageRect.left,
+                            top = tile.tilePageRect.top,
+                            right = tile.tilePageRect.right,
+                            bottom = tile.tilePageRect.bottom
+                        ),
+                        itemTopInLazyColumnPx = itemTopPx,
+                        pageBaseWidthPx = viewportWidthPx,
+                        pageBaseHeightPx = baseHeightPx,
+                        zoomScale = zoomScale,
+                        offset = panOffset
+                    )
 
-                        val projected = PdfZoomMath.projectTileToScreen(
-                            tilePageRect = NormalizedPageRect(
-                                left = tile.tilePageRect.left,
-                                top = tile.tilePageRect.top,
-                                right = tile.tilePageRect.right,
-                                bottom = tile.tilePageRect.bottom
+                    clipRect(
+                        left = projected.pageScreenLeftPx.coerceAtLeast(0f),
+                        top = projected.pageScreenTopPx.coerceAtLeast(0f),
+                        right = projected.pageScreenRightPx.coerceAtMost(size.width),
+                        bottom = projected.pageScreenBottomPx.coerceAtMost(size.height)
+                    ) {
+                        drawImage(
+                            image = tile.bitmap.asImageBitmap(),
+                            dstOffset = IntOffset(
+                                x = projected.dstLeftPx.roundToInt(),
+                                y = projected.dstTopPx.roundToInt()
                             ),
-                            itemTopInLazyColumnPx = itemTopPx,
-                            pageBaseWidthPx = viewportWidthPx,
-                            pageBaseHeightPx = baseHeightPx,
-                            zoomScale = zoomScale,
-                            offset = panOffset
+                            dstSize = IntSize(
+                                width = projected.dstWidthPx.roundToInt().coerceAtLeast(1),
+                                height = projected.dstHeightPx.roundToInt().coerceAtLeast(1)
+                            ),
+                            colorFilter = pageColorFilter
                         )
-
-                        clipRect(
-                            left = projected.pageScreenLeftPx.coerceAtLeast(0f),
-                            top = projected.pageScreenTopPx.coerceAtLeast(0f),
-                            right = projected.pageScreenRightPx.coerceAtMost(size.width),
-                            bottom = projected.pageScreenBottomPx.coerceAtMost(size.height)
-                        ) {
-                            drawImage(
-                                image = bmp.asImageBitmap(),
-                                dstOffset = IntOffset(
-                                    x = projected.dstLeftPx.roundToInt(),
-                                    y = projected.dstTopPx.roundToInt()
-                                ),
-                                dstSize = IntSize(
-                                    width = projected.dstWidthPx.roundToInt().coerceAtLeast(1),
-                                    height = projected.dstHeightPx.roundToInt().coerceAtLeast(1)
-                                ),
-                                colorFilter = pageColorFilter
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // Right-Edge Vertical Fast-Scroll Scrubber (for multi-page PDFs when not zoomed/drawing)
+        // Right-Edge Drag-Only Anti-Accidental Fast-Scrub Handle
         if (enableFastScroller && pages.size > 1 && zoomScale <= 1.05f && !gesturesDisabled) {
-            PdfFastScrollbar(
-                currentPageIndex = currentPageIndex,
-                pageCount = pages.size,
-                visible = isNavChromeVisible,
-                isDragging = isScrubbing,
+            LeafpressFastScrubHandle(
+                currentIndex = currentPageIndex,
+                totalCount = pages.size,
+                unitLabel = "Page",
+                active = isHandleActive,
+                isDragging = isScrubbingHandle,
                 onDraggingChange = { dragging ->
-                    isScrubbing = dragging
+                    isScrubbingHandle = dragging
                     if (dragging) {
-                        isNavChromeVisible = true
+                        isScrubberOpen = false
+                        isHandleActive = true
                     } else {
                         navActivityNonce++
                     }
                 },
-                onTouchEdge = {
-                    isNavChromeVisible = true
-                    navActivityNonce++
-                },
-                onScrubToPage = { targetIdx ->
+                onScrubToIndex = { targetIdx ->
                     scope.launch {
                         listState.scrollToItem(targetIdx)
                     }
@@ -808,20 +794,37 @@ fun ZoomablePdfViewer(
                     .navigationBarsPadding()
                     .padding(
                         top = topContentPadding + 8.dp,
-                        bottom = bottomPillPadding + 56.dp
+                        bottom = bottomPillPadding + 60.dp
                     )
             )
         }
 
-        // Bottom-End Floating Pills: Temporary Zoom Reset Pill + Auto-Hiding Interactive Page Chip
-        if (pages.isNotEmpty()) {
+        // Transparent tap-outside scrim to dismiss expanded scrubber popover
+        if (isScrubberOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(7f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        isScrubberOpen = false
+                        navActivityNonce++
+                    }
+            )
+        }
+
+        // Temporary Zoom Reset Pill + Compact Floating Page Pill (taps open intentional scrubber)
+        if (pages.isNotEmpty() && !isScrubberOpen) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
+                    .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(end = if (enableFastScroller && pages.size > 1) 24.dp else 14.dp, bottom = bottomPillPadding)
+                    .padding(bottom = bottomPillPadding)
+                    .zIndex(6f)
             ) {
                 AnimatedVisibility(
                     visible = showZoomPill,
@@ -847,17 +850,49 @@ fun ZoomablePdfViewer(
                     }
                 }
 
-                InteractivePageChip(
-                    currentPageNumber = (currentPageIndex + 1).coerceIn(1, pages.size),
-                    totalPages = pages.size,
-                    visible = isNavChromeVisible && !isScrubbing,
-                    testTag = pagePillTestTag,
-                    onOpenJumpDialog = {
-                        isNavChromeVisible = true
-                        showJumpDialog = true
-                    }
-                )
+                if (!isScrubbingHandle) {
+                    LeafpressPagePill(
+                        currentNumber = (currentPageIndex + 1).coerceIn(1, pages.size),
+                        totalCount = pages.size,
+                        unitLabel = "Page",
+                        testTag = pagePillTestTag,
+                        onClick = {
+                            isScrubberOpen = true
+                            isHandleActive = true
+                        }
+                    )
+                }
             }
+        }
+
+        // Expanded Intentional Scrubber Popover
+        if (pages.isNotEmpty()) {
+            LeafpressScrubberPopover(
+                visible = isScrubberOpen,
+                currentIndex = currentPageIndex,
+                totalCount = pages.size,
+                unitLabel = "Page",
+                onScrubToIndex = { targetIdx ->
+                    zoomScale = PdfZoomMath.MIN_SCALE
+                    panOffset = Offset.Zero
+                    scope.launch {
+                        listState.scrollToItem(targetIdx.coerceIn(0, pages.lastIndex))
+                    }
+                },
+                onOpenGoToDialog = {
+                    isScrubberOpen = false
+                    showJumpDialog = true
+                },
+                onDismiss = {
+                    isScrubberOpen = false
+                    navActivityNonce++
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = bottomPillPadding)
+                    .zIndex(8f)
+            )
         }
     }
 
@@ -865,11 +900,12 @@ fun ZoomablePdfViewer(
         JumpToPageDialog(
             currentPageNumber = (currentPageIndex + 1).coerceIn(1, pages.size),
             totalPages = pages.size,
+            unitLabel = "Page",
             onJumpToPage = { targetIndex ->
                 showJumpDialog = false
                 zoomScale = PdfZoomMath.MIN_SCALE
                 panOffset = Offset.Zero
-                isNavChromeVisible = true
+                isHandleActive = true
                 navActivityNonce++
                 scope.launch {
                     listState.scrollToItem(targetIndex.coerceIn(0, pages.size - 1))

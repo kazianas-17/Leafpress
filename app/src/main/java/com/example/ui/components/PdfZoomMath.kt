@@ -74,7 +74,7 @@ object PdfZoomMath {
     const val MIN_SCALE = 1f
     const val MAX_SCALE = 8f
     const val DOUBLE_TAP_SCALE = 2.75f
-    const val TILE_ZOOM_THRESHOLD = 1.15f
+    const val TILE_ZOOM_THRESHOLD = 1.35f
     const val TILE_OVERSCAN_FRACTION = 0.30f
     const val TILE_SCALE_RERENDER_THRESHOLD = 0.12f
     const val MAX_TILE_DIMENSION_PX = 2048
@@ -295,6 +295,68 @@ object PdfZoomMath {
         val capScale = min(1f, maxTileDimensionPx.toFloat() / longestEdge)
         val bitmapW = (bufW * capScale).roundToInt().coerceIn(2, maxTileDimensionPx)
         val bitmapH = (bufH * capScale).roundToInt().coerceIn(2, maxTileDimensionPx)
+
+        return ViewportTileSpec(
+            pageIndex = pageIndex,
+            tilePageRect = tilePageRect,
+            bitmapWidthPx = bitmapW,
+            bitmapHeightPx = bitmapH,
+            tileScale = zoomScale
+        )
+    }
+
+    /**
+     * Computes an exact 1:1 native-resolution [ViewportTileSpec] for the visible intersection
+     * between the viewport and a single zoomed PDF page, clamped strictly to viewport width/height
+     * and [maxTileDimensionPx] with zero wasted offscreen pixels.
+     */
+    fun computeViewportTileSpec(
+        pageIndex: Int,
+        itemTopInLazyColumnPx: Float,
+        pageBaseWidthPx: Float,
+        pageBaseHeightPx: Float,
+        zoomScale: Float,
+        offset: Offset,
+        viewportSize: IntSize,
+        maxTileDimensionPx: Int = MAX_TILE_DIMENSION_PX
+    ): ViewportTileSpec? {
+        if (viewportSize.width <= 0 || viewportSize.height <= 0 ||
+            pageBaseWidthPx <= 0f || pageBaseHeightPx <= 0f ||
+            zoomScale <= TILE_ZOOM_THRESHOLD
+        ) {
+            return null
+        }
+
+        val vw = viewportSize.width.toFloat()
+        val vh = viewportSize.height.toFloat()
+        val scaledPageW = pageBaseWidthPx * zoomScale
+        val scaledPageH = pageBaseHeightPx * zoomScale
+
+        val pageScreenLeft = offset.x
+        val pageScreenTop = itemTopInLazyColumnPx * zoomScale + offset.y
+        val pageScreenRight = pageScreenLeft + scaledPageW
+        val pageScreenBottom = pageScreenTop + scaledPageH
+
+        val visLeft = max(0f, pageScreenLeft)
+        val visTop = max(0f, pageScreenTop)
+        val visRight = min(vw, pageScreenRight)
+        val visBottom = min(vh, pageScreenBottom)
+
+        val visW = visRight - visLeft
+        val visH = visBottom - visTop
+        if (visW < 2f || visH < 2f) return null
+
+        val normLeft = ((visLeft - pageScreenLeft) / scaledPageW).coerceIn(0f, 1f)
+        val normTop = ((visTop - pageScreenTop) / scaledPageH).coerceIn(0f, 1f)
+        val normRight = ((visRight - pageScreenLeft) / scaledPageW).coerceIn(normLeft, 1f)
+        val normBottom = ((visBottom - pageScreenTop) / scaledPageH).coerceIn(normTop, 1f)
+        val tilePageRect = NormalizedPageRect(normLeft, normTop, normRight, normBottom)
+        if (tilePageRect.isEmpty) return null
+
+        val maxW = min(viewportSize.width, maxTileDimensionPx).coerceAtLeast(2)
+        val maxH = min(viewportSize.height, maxTileDimensionPx).coerceAtLeast(2)
+        val bitmapW = visW.roundToInt().coerceIn(2, maxW)
+        val bitmapH = visH.roundToInt().coerceIn(2, maxH)
 
         return ViewportTileSpec(
             pageIndex = pageIndex,

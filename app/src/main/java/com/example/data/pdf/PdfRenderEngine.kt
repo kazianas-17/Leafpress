@@ -52,7 +52,7 @@ data class PdfViewportTile(
  */
 internal fun computePdfCacheSizeKb(maxMemoryBytes: Long = Runtime.getRuntime().maxMemory()): Int {
     val maxKb = (maxMemoryBytes / 1024L).coerceAtLeast(8L * 1024L)
-    return (maxKb / 8L).toInt().coerceAtLeast(8 * 1024)
+    return (maxKb / 8L).toInt().coerceIn(16 * 1024, 48 * 1024)
 }
 
 /**
@@ -202,6 +202,7 @@ class PdfRenderEngine(private val context: Context) : Closeable {
     private var openPfd: ParcelFileDescriptor? = null
     private var openRenderer: PdfRenderer? = null
     private val invalidateActiveRenderer = AtomicBoolean(false)
+    private val isClosed = AtomicBoolean(false)
 
     // Adjacent-page prefetch job — cancelled immediately on fast scroll
     private val prefetchLock = Any()
@@ -318,27 +319,40 @@ class PdfRenderEngine(private val context: Context) : Closeable {
     }
 
     suspend fun loadDocumentMetadata(uriString: String): List<PdfPageMetadata> = withContext(renderDispatcher) {
+        if (isClosed.get()) return@withContext emptyList()
         renderMutex.withLock {
+            if (isClosed.get()) return@withLock emptyList()
             val renderer = getOrOpenRendererLocked(uriString) ?: return@withLock emptyList()
             val pages = ArrayList<PdfPageMetadata>(renderer.pageCount)
-            for (i in 0 until renderer.pageCount) {
-                renderer.openPage(i).use { page ->
-                    pages.add(
-                        PdfPageMetadata(
-                            pageIndex = i,
-                            widthPoints = page.width.coerceAtLeast(1),
-                            heightPoints = page.height.coerceAtLeast(1)
+            try {
+                for (i in 0 until renderer.pageCount) {
+                    if (isClosed.get()) return@withLock emptyList()
+                    renderer.openPage(i).use { page ->
+                        pages.add(
+                            PdfPageMetadata(
+                                pageIndex = i,
+                                widthPoints = page.width.coerceAtLeast(1),
+                                heightPoints = page.height.coerceAtLeast(1)
+                            )
                         )
-                    )
+                    }
                 }
+            } catch (_: IllegalStateException) {
+                return@withLock emptyList()
             }
             pages
         }
     }
 
     suspend fun getPageCount(uriString: String): Int = withContext(renderDispatcher) {
+        if (isClosed.get()) return@withContext 0
         renderMutex.withLock {
-            getOrOpenRendererLocked(uriString)?.pageCount ?: 0
+            if (isClosed.get()) return@withLock 0
+            try {
+                getOrOpenRendererLocked(uriString)?.pageCount ?: 0
+            } catch (_: IllegalStateException) {
+                0
+            }
         }
     }
 
@@ -422,13 +436,15 @@ class PdfRenderEngine(private val context: Context) : Closeable {
         pageIndex: Int,
         targetWidthPx: Int
     ): Bitmap? = withContext(renderDispatcher) {
-        val clampedWidth = targetWidthPx.coerceIn(180, 1800)
+        if (isClosed.get()) return@withContext null
+        val clampedWidth = targetWidthPx.coerceIn(180, 1600)
         val cacheKey = buildCacheKey(docKey, docVersion, pageIndex, clampedWidth)
         bitmapCache.get(cacheKey)?.let { cached ->
             if (!cached.isRecycled) return@withContext cached
         }
 
         renderMutex.withLock {
+            if (isClosed.get()) return@withLock null
             bitmapCache.get(cacheKey)?.let { cached ->
                 if (!cached.isRecycled) return@withLock cached
             }
@@ -436,24 +452,28 @@ class PdfRenderEngine(private val context: Context) : Closeable {
             val renderer = getOrOpenRendererLocked(uriString) ?: return@withLock null
             if (pageIndex < 0 || pageIndex >= renderer.pageCount) return@withLock null
 
-            renderer.openPage(pageIndex).use { page ->
-                val aspectRatio = page.width.coerceAtLeast(1).toFloat() /
-                    page.height.coerceAtLeast(1).toFloat()
-                var renderWidth = clampedWidth
-                var renderHeight = (renderWidth / aspectRatio).roundToInt().coerceAtLeast(180)
-                val maxHeightPx = 3200
-                if (renderHeight > maxHeightPx) {
-                    renderHeight = maxHeightPx
-                    renderWidth = (renderHeight * aspectRatio).roundToInt().coerceAtLeast(180)
+            try {
+                renderer.openPage(pageIndex).use { page ->
+                    val aspectRatio = page.width.coerceAtLeast(1).toFloat() /
+                        page.height.coerceAtLeast(1).toFloat()
+                    var renderWidth = clampedWidth
+                    var renderHeight = (renderWidth / aspectRatio).roundToInt().coerceAtLeast(180)
+                    val maxHeightPx = 3200
+                    if (renderHeight > maxHeightPx) {
+                        renderHeight = maxHeightPx
+                        renderWidth = (renderHeight * aspectRatio).roundToInt().coerceAtLeast(180)
+                    }
+
+                    val bitmap = bitmapPool.acquire(renderWidth, renderHeight)
+                    val canvas = Canvas(bitmap)
+                    canvas.drawColor(Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                    bitmapCache.put(cacheKey, bitmap)
+                    bitmap
                 }
-
-                val bitmap = bitmapPool.acquire(renderWidth, renderHeight)
-                val canvas = Canvas(bitmap)
-                canvas.drawColor(Color.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-
-                bitmapCache.put(cacheKey, bitmap)
-                bitmap
+            } catch (_: IllegalStateException) {
+                null
             }
         }
     }
@@ -475,7 +495,9 @@ class PdfRenderEngine(private val context: Context) : Closeable {
         bitmapWidthPx: Int,
         bitmapHeightPx: Int
     ): PdfViewportTile? = withContext(renderDispatcher) {
-        if (tileScale <= 1.0f || bitmapWidthPx < 2 || bitmapHeightPx < 2) return@withContext null
+        if (isClosed.get() || tileScale <= 1.0f || bitmapWidthPx < 2 || bitmapHeightPx < 2) {
+            return@withContext null
+        }
 
         val normLeft = tilePageRect.left.coerceIn(0f, 1f)
         val normTop = tilePageRect.top.coerceIn(0f, 1f)
@@ -485,57 +507,72 @@ class PdfRenderEngine(private val context: Context) : Closeable {
         val normH = normBottom - normTop
         if (normW <= 0.0001f || normH <= 0.0001f) return@withContext null
 
-        val safeW = bitmapWidthPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
-        val safeH = bitmapHeightPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
+        var safeW = bitmapWidthPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
+        var safeH = bitmapHeightPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
+        // Enforce strict ~8 MB memory cap on single zoomed viewport tile bitmaps
+        val requestedBytes = safeW.toLong() * safeH.toLong() * 4L
+        if (requestedBytes > MAX_TILE_BYTES) {
+            val downscale = kotlin.math.sqrt(MAX_TILE_BYTES.toDouble() / requestedBytes.toDouble()).toFloat()
+            safeW = (safeW * downscale).roundToInt().coerceIn(2, MAX_TILE_DIMENSION_PX)
+            safeH = (safeH * downscale).roundToInt().coerceIn(2, MAX_TILE_DIMENSION_PX)
+        }
 
         renderMutex.withLock {
+            if (isClosed.get()) return@withLock null
             val renderer = getOrOpenRendererLocked(uriString) ?: return@withLock null
             if (pageIndex < 0 || pageIndex >= renderer.pageCount) return@withLock null
 
-            renderer.openPage(pageIndex).use { page ->
-                val pageW = page.width.coerceAtLeast(1).toFloat()
-                val pageH = page.height.coerceAtLeast(1).toFloat()
+            try {
+                renderer.openPage(pageIndex).use { page ->
+                    val pageW = page.width.coerceAtLeast(1).toFloat()
+                    val pageH = page.height.coerceAtLeast(1).toFloat()
 
-                val srcLeftPts = normLeft * pageW
-                val srcTopPts = normTop * pageH
-                val srcWidthPts = normW * pageW
-                val srcHeightPts = normH * pageH
-                if (srcWidthPts <= 0.0005f || srcHeightPts <= 0.0005f) return@withLock null
+                    val srcLeftPts = normLeft * pageW
+                    val srcTopPts = normTop * pageH
+                    val srcWidthPts = normW * pageW
+                    val srcHeightPts = normH * pageH
+                    if (srcWidthPts <= 0.0005f || srcHeightPts <= 0.0005f) return@withLock null
 
-                val scaleX = safeW.toFloat() / srcWidthPts
-                val scaleY = safeH.toFloat() / srcHeightPts
-                if (!scaleX.isFinite() || !scaleY.isFinite() || scaleX <= 0f || scaleY <= 0f) {
-                    return@withLock null
+                    val scaleX = safeW.toFloat() / srcWidthPts
+                    val scaleY = safeH.toFloat() / srcHeightPts
+                    if (!scaleX.isFinite() || !scaleY.isFinite() || scaleX <= 0f || scaleY <= 0f) {
+                        return@withLock null
+                    }
+
+                    // Scale from PDF points to full zoomed pixel size, then translate by (-tileLeftPx, -tileTopPx)
+                    val tileLeftPx = srcLeftPts * scaleX
+                    val tileTopPx = srcTopPts * scaleY
+                    val transformMatrix = Matrix().apply {
+                        postScale(scaleX, scaleY)
+                        postTranslate(-tileLeftPx, -tileTopPx)
+                    }
+
+                    val tileBitmap = bitmapPool.acquire(safeW, safeH)
+                    val canvas = Canvas(tileBitmap)
+                    canvas.drawColor(Color.WHITE)
+                    page.render(
+                        tileBitmap,
+                        null,
+                        transformMatrix,
+                        PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                    )
+
+                    PdfViewportTile(
+                        pageIndex = pageIndex,
+                        tilePageRect = RectF(normLeft, normTop, normRight, normBottom),
+                        tileScale = tileScale,
+                        bitmap = tileBitmap
+                    )
                 }
-
-                val transformMatrix = Matrix().apply {
-                    postTranslate(-srcLeftPts, -srcTopPts)
-                    postScale(scaleX, scaleY)
-                }
-                val destClip = Rect(0, 0, safeW, safeH)
-
-                val tileBitmap = bitmapPool.acquire(safeW, safeH)
-                val canvas = Canvas(tileBitmap)
-                canvas.drawColor(Color.WHITE)
-                page.render(
-                    tileBitmap,
-                    destClip,
-                    transformMatrix,
-                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
-                )
-
-                PdfViewportTile(
-                    pageIndex = pageIndex,
-                    tilePageRect = RectF(normLeft, normTop, normRight, normBottom),
-                    tileScale = tileScale,
-                    bitmap = tileBitmap
-                )
+            } catch (_: IllegalStateException) {
+                null
             }
         }
     }
 
     companion object {
         const val MAX_TILE_DIMENSION_PX = 2048
+        private const val MAX_TILE_BYTES = 8L * 1024L * 1024L
     }
 
     /**
@@ -603,14 +640,19 @@ class PdfRenderEngine(private val context: Context) : Closeable {
     }
 
     override fun close() {
+        if (!isClosed.compareAndSet(false, true)) return
         cancelPrefetch()
-        renderExecutor.execute {
-            closeActiveRendererLocked()
+        try {
+            renderExecutor.execute {
+                closeActiveRendererLocked()
+            }
+        } catch (_: Exception) {
         }
         renderExecutor.shutdown()
     }
 
     private fun getOrOpenRendererLocked(uriString: String): PdfRenderer? {
+        if (isClosed.get()) return null
         if (invalidateActiveRenderer.compareAndSet(true, false)) {
             closeActiveRendererLocked()
         }
