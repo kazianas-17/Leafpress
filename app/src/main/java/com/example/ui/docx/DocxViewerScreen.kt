@@ -217,6 +217,9 @@ fun DocxViewerScreen(
                         renderPage = { pageIndex, targetWidthPx ->
                             viewModel.renderPdfPage(pageIndex, targetWidthPx)
                         },
+                        renderPyramidTile = { pageIndex, fullW, fullH, tileX, tileY, tileW, tileH ->
+                            viewModel.renderPdfPyramidTile(pageIndex, fullW, fullH, tileX, tileY, tileW, tileH)
+                        },
                         renderViewportTile = { pageIndex, tilePageRect, tileScale, bitmapW, bitmapH ->
                             viewModel.renderPdfViewportTile(
                                 pageIndex = pageIndex,

@@ -103,8 +103,8 @@ private const val TILE_SIZE_PX = 512
 private fun zoomToTier(zoom: Float): Int = when {
     zoom <= 1.35f -> 1
     zoom <= 2.35f -> 2
-    zoom <= 4.25f -> 4
-    else -> 6
+    zoom <= 3.75f -> 3
+    else -> 4
 }
 
 private data class PdfTileKey(
@@ -114,25 +114,28 @@ private data class PdfTileKey(
     val row: Int
 )
 
-private data class TileRenderCandidate(
+private data class TileWindow(
+    val pageIndex: Int,
+    val tier: Int,
+    val minCol: Int,
+    val maxCol: Int,
+    val minRow: Int,
+    val maxRow: Int,
+    val numCols: Int,
+    val numRows: Int,
+    val fullW: Int,
+    val fullH: Int
+)
+
+private data class TileRenderJob(
     val key: PdfTileKey,
     val tileX: Int,
     val tileY: Int,
     val tileW: Int,
     val tileH: Int,
-    val fullW: Float,
-    val fullH: Float,
-    val tier: Int,
-    val isPrefetch: Boolean,
-    val distanceSqToCenter: Float
-)
-
-private data class TileViewportSnapshot(
-    val tier: Int,
-    val zoom: Float,
-    val pan: Offset,
-    val scrollSignature: Long,
-    val viewportSize: IntSize
+    val fullW: Int,
+    val fullH: Int,
+    val tier: Int
 )
 
 /**
@@ -163,6 +166,15 @@ fun ZoomablePdfViewer(
     renderPage: suspend (pageIndex: Int, targetWidthPx: Int) -> Bitmap?,
     modifier: Modifier = Modifier,
     showControls: Boolean = true,
+    renderPyramidTile: (suspend (
+        pageIndex: Int,
+        fullW: Int,
+        fullH: Int,
+        tileX: Int,
+        tileY: Int,
+        tileW: Int,
+        tileH: Int
+    ) -> Bitmap?)? = null,
     renderViewportTile: (suspend (
         pageIndex: Int,
         tilePageRect: RectF,
@@ -214,12 +226,14 @@ fun ZoomablePdfViewer(
         }
     }
 
-    val tileCacheMaxKb = remember {
-        minOf(56 * 1024, (Runtime.getRuntime().maxMemory() / 1024L / 6L).toInt())
-            .coerceAtLeast(16 * 1024)
+    // Dedicated 32–64 MB LruCache sized strictly in KB. Never overrides entryRemoved to recycle,
+    // letting Android GC reclaim evicted tiles naturally so Canvas never paints a recycled bitmap.
+    val maxTileCacheKb = remember {
+        val oneFifthHeapKb = (Runtime.getRuntime().maxMemory() / 1024L / 5L).toInt()
+        oneFifthHeapKb.coerceIn(32 * 1024, 64 * 1024)
     }
     val tileCache = remember(docKey, documentVersion, baseViewportWidthInt) {
-        object : LruCache<PdfTileKey, Bitmap>(tileCacheMaxKb) {
+        object : LruCache<PdfTileKey, Bitmap>(maxTileCacheKb) {
             override fun sizeOf(key: PdfTileKey, value: Bitmap): Int {
                 return (value.allocationByteCount / 1024).coerceAtLeast(1)
             }
@@ -245,14 +259,17 @@ fun ZoomablePdfViewer(
     val latestOnExternalLink by rememberUpdatedState(onExternalLinkClick)
     val latestOnInternalJump by rememberUpdatedState(onInternalPageJump)
     val latestRenderPage by rememberUpdatedState(renderPage)
+    val latestRenderPyramidTile by rememberUpdatedState(renderPyramidTile)
     val latestRenderTile by rememberUpdatedState(renderViewportTile)
     val latestReleaseTile by rememberUpdatedState(onReleaseTileBitmap)
     val latestSuppressTile by rememberUpdatedState(suppressTileForPage)
 
-    // Shared Paint for Canvas page + tile drawing (preserves dark/sepia color filter with zero flash)
+    // Exact tile Paint: bilinear filtering enabled, edge anti-aliasing disabled so edge-to-edge
+    // tiles butt seamlessly with zero 1px hairline seams and zero overlap.
     val tilePaint = remember(pageColorFilter) {
-        Paint(Paint.FILTER_BITMAP_FLAG).apply {
-            isDither = true
+        Paint().apply {
+            isFilterBitmap = true
+            isAntiAlias = false
             colorFilter = pageColorFilter?.asAndroidColorFilter()
         }
     }
@@ -296,12 +313,6 @@ fun ZoomablePdfViewer(
                     abs(itemCenter - viewportCenter)
                 }?.index?.coerceIn(0, maxIdx) ?: listState.firstVisibleItemIndex.coerceIn(0, maxIdx)
             }
-        }
-    }
-    val scrollSignature by remember {
-        derivedStateOf {
-            (listState.firstVisibleItemIndex.toLong() shl 32) or
-                (listState.firstVisibleItemScrollOffset.toLong() and 0xFFFFFFFFL)
         }
     }
     val isScrolling by remember {
@@ -414,212 +425,196 @@ fun ZoomablePdfViewer(
         }
     }
 
-    // Helper: compute next missing visible (or 1-tile margin prefetch) block for the active tier
-    fun findNextTileCandidate(snapshot: TileViewportSnapshot): TileRenderCandidate? {
-        val tier = snapshot.tier
-        val liveViewport = snapshot.viewportSize
-        if (tier < 2 || liveViewport.width <= 0 || liveViewport.height <= 0 || pages.isEmpty()) {
-            return null
+    // Lightweight immutable visible tile window computed via derivedStateOf.
+    // Sub-pixel panOffset/zoom jitter that stays inside the same tile indices yields an equal list,
+    // preventing LaunchedEffect restarts and breaking the infinite blur <-> clear thrashing loop.
+    val visibleTileWindow by remember(pages, activeTier, viewportSize, gesturesDisabled) {
+        derivedStateOf {
+            if (activeTier < 2 || gesturesDisabled || viewportSize.width <= 0 || viewportSize.height <= 0 || pages.isEmpty()) {
+                return@derivedStateOf emptyList<TileWindow>()
+            }
+            val vwPx = viewportSize.width.toFloat().coerceAtLeast(1f)
+            val vhPx = viewportSize.height.toFloat().coerceAtLeast(1f)
+            val layoutInfo = listState.layoutInfo
+            val viewportStartOffset = layoutInfo.viewportStartOffset
+            val windows = ArrayList<TileWindow>(2)
+
+            for (itemInfo in layoutInfo.visibleItemsInfo) {
+                val pageIdx = itemInfo.index
+                if (pageIdx !in pages.indices) continue
+                if (latestSuppressTile(pageIdx)) continue
+
+                val pageMeta = pages[pageIdx]
+                val pageWidthPt = pageMeta.widthPoints.coerceAtLeast(1)
+                val pageHeightPt = pageMeta.heightPoints.coerceAtLeast(1)
+                val baseHeightPx = vwPx * (pageHeightPt.toFloat() / pageWidthPt.toFloat())
+                val itemTopPx = (itemInfo.offset - viewportStartOffset).toFloat()
+
+                val pageScreenLeft = panOffset.x
+                val pageScreenTop = itemTopPx * zoomScale + panOffset.y
+                val scaledPageW = vwPx * zoomScale
+                val scaledPageH = baseHeightPx * zoomScale
+                val pageScreenRight = pageScreenLeft + scaledPageW
+                val pageScreenBottom = pageScreenTop + scaledPageH
+
+                val visScreenLeft = max(0f, pageScreenLeft)
+                val visScreenTop = max(0f, pageScreenTop)
+                val visScreenRight = min(vwPx, pageScreenRight)
+                val visScreenBottom = min(vhPx, pageScreenBottom)
+                if (visScreenRight - visScreenLeft < 1f || visScreenBottom - visScreenTop < 1f) continue
+
+                val fullW = (vwPx * activeTier).roundToInt().coerceAtLeast(1)
+                val fullH = (fullW.toFloat() * pageHeightPt.toFloat() / pageWidthPt.toFloat()).roundToInt().coerceAtLeast(1)
+                val numCols = ceil(fullW.toFloat() / TILE_SIZE_PX.toFloat()).toInt().coerceAtLeast(1)
+                val numRows = ceil(fullH.toFloat() / TILE_SIZE_PX.toFloat()).toInt().coerceAtLeast(1)
+
+                val normLeft = ((visScreenLeft - pageScreenLeft) / scaledPageW).coerceIn(0f, 1f)
+                val normTop = ((visScreenTop - pageScreenTop) / scaledPageH).coerceIn(0f, 1f)
+                val normRight = ((visScreenRight - pageScreenLeft) / scaledPageW).coerceIn(normLeft, 1f)
+                val normBottom = ((visScreenBottom - pageScreenTop) / scaledPageH).coerceIn(normTop, 1f)
+
+                val minCol = floor((normLeft * fullW.toFloat()) / TILE_SIZE_PX.toFloat()).toInt().coerceIn(0, numCols - 1)
+                val maxCol = floor((normRight * fullW.toFloat() - 0.001f).coerceAtLeast(0f) / TILE_SIZE_PX.toFloat()).toInt().coerceIn(minCol, numCols - 1)
+                val minRow = floor((normTop * fullH.toFloat()) / TILE_SIZE_PX.toFloat()).toInt().coerceIn(0, numRows - 1)
+                val maxRow = floor((normBottom * fullH.toFloat() - 0.001f).coerceAtLeast(0f) / TILE_SIZE_PX.toFloat()).toInt().coerceIn(minRow, numRows - 1)
+
+                windows.add(
+                    TileWindow(
+                        pageIndex = pageIdx,
+                        tier = activeTier,
+                        minCol = minCol,
+                        maxCol = maxCol,
+                        minRow = minRow,
+                        maxRow = maxRow,
+                        numCols = numCols,
+                        numRows = numRows,
+                        fullW = fullW,
+                        fullH = fullH
+                    )
+                )
+            }
+            windows
         }
+    }
 
-        val liveZoom = snapshot.zoom
-        val livePan = snapshot.pan
-        val vwPx = liveViewport.width.toFloat().coerceAtLeast(1f)
-        val vhPx = liveViewport.height.toFloat().coerceAtLeast(1f)
-        val viewportCenterX = vwPx * 0.5f
-        val viewportCenterY = vhPx * 0.5f
+    // Tile-rendering LaunchedEffect keyed strictly on visibleTileWindow (NEVER on tileCacheVersion
+    // and NEVER on raw float pan/zoom deltas). Renders missing visible tiles sequentially first,
+    // then prefetches the 1-tile margin ONLY if the combined footprint fits safely inside half the cache.
+    LaunchedEffect(docKey, documentVersion, baseViewportWidthInt, gesturesDisabled, visibleTileWindow) {
+        if (visibleTileWindow.isEmpty() || gesturesDisabled) return@LaunchedEffect
+        val pyramidRenderer = latestRenderPyramidTile
+        val fallbackRenderer = latestRenderTile
+        if (pyramidRenderer == null && fallbackRenderer == null) return@LaunchedEffect
 
-        val layoutInfo = listState.layoutInfo
-        val viewportStartOffset = layoutInfo.viewportStartOffset
+        val missingVisible = ArrayList<TileRenderJob>()
+        val prefetchCandidates = ArrayList<TileRenderJob>()
+        var visibleTileCount = 0
+        var totalPrefetchCount = 0
 
-        val visibleCandidates = ArrayList<TileRenderCandidate>()
-        val prefetchCandidates = ArrayList<TileRenderCandidate>()
+        for (win in visibleTileWindow) {
+            val centerCol = (win.minCol + win.maxCol) * 0.5f
+            val centerRow = (win.minRow + win.maxRow) * 0.5f
 
-        for (itemInfo in layoutInfo.visibleItemsInfo) {
-            val pageIdx = itemInfo.index
-            if (pageIdx !in pages.indices) continue
-            if (latestSuppressTile(pageIdx)) continue
+            val pfMinCol = (win.minCol - 1).coerceAtLeast(0)
+            val pfMaxCol = (win.maxCol + 1).coerceAtMost(win.numCols - 1)
+            val pfMinRow = (win.minRow - 1).coerceAtLeast(0)
+            val pfMaxRow = (win.maxRow + 1).coerceAtMost(win.numRows - 1)
 
-            val pageMeta = pages[pageIdx]
-            val pageWidthPt = pageMeta.widthPoints.coerceAtLeast(1).toFloat()
-            val pageHeightPt = pageMeta.heightPoints.coerceAtLeast(1).toFloat()
-            val baseHeightPx = vwPx * (pageHeightPt / pageWidthPt)
-            val itemTopPx = (itemInfo.offset - viewportStartOffset).toFloat()
-
-            val pageScreenLeft = livePan.x
-            val pageScreenTop = itemTopPx * liveZoom + livePan.y
-            val scaledPageW = vwPx * liveZoom
-            val scaledPageH = baseHeightPx * liveZoom
-            val pageScreenRight = pageScreenLeft + scaledPageW
-            val pageScreenBottom = pageScreenTop + scaledPageH
-
-            val visScreenLeft = max(0f, pageScreenLeft)
-            val visScreenTop = max(0f, pageScreenTop)
-            val visScreenRight = min(vwPx, pageScreenRight)
-            val visScreenBottom = min(vhPx, pageScreenBottom)
-            if (visScreenRight - visScreenLeft < 1f || visScreenBottom - visScreenTop < 1f) continue
-
-            val fullW = (vwPx * tier).coerceAtLeast(1f)
-            val fullH = (fullW * (pageHeightPt / pageWidthPt)).coerceAtLeast(1f)
-            val fullWInt = ceil(fullW).toInt().coerceAtLeast(1)
-            val fullHInt = ceil(fullH).toInt().coerceAtLeast(1)
-            val numCols = ceil(fullW / TILE_SIZE_PX).toInt().coerceAtLeast(1)
-            val numRows = ceil(fullH / TILE_SIZE_PX).toInt().coerceAtLeast(1)
-
-            val normLeft = ((visScreenLeft - pageScreenLeft) / scaledPageW).coerceIn(0f, 1f)
-            val normTop = ((visScreenTop - pageScreenTop) / scaledPageH).coerceIn(0f, 1f)
-            val normRight = ((visScreenRight - pageScreenLeft) / scaledPageW).coerceIn(normLeft, 1f)
-            val normBottom = ((visScreenBottom - pageScreenTop) / scaledPageH).coerceIn(normTop, 1f)
-
-            val visMinCol = floor((normLeft * fullW) / TILE_SIZE_PX).toInt().coerceIn(0, numCols - 1)
-            val visMaxCol = floor((normRight * fullW - 0.001f).coerceAtLeast(0f) / TILE_SIZE_PX).toInt().coerceIn(visMinCol, numCols - 1)
-            val visMinRow = floor((normTop * fullH) / TILE_SIZE_PX).toInt().coerceIn(0, numRows - 1)
-            val visMaxRow = floor((normBottom * fullH - 0.001f).coerceAtLeast(0f) / TILE_SIZE_PX).toInt().coerceIn(visMinRow, numRows - 1)
-
-            val pfMinCol = (visMinCol - 1).coerceAtLeast(0)
-            val pfMaxCol = (visMaxCol + 1).coerceAtMost(numCols - 1)
-            val pfMinRow = (visMinRow - 1).coerceAtLeast(0)
-            val pfMaxRow = (visMaxRow + 1).coerceAtMost(numRows - 1)
-
+            val pageVisible = ArrayList<TileRenderJob>()
             for (row in pfMinRow..pfMaxRow) {
                 for (col in pfMinCol..pfMaxCol) {
-                    val key = PdfTileKey(pageIndex = pageIdx, tier = tier, col = col, row = row)
+                    val isVisible = row in win.minRow..win.maxRow && col in win.minCol..win.maxCol
+                    if (isVisible) visibleTileCount++ else totalPrefetchCount++
+
+                    val key = PdfTileKey(pageIndex = win.pageIndex, tier = win.tier, col = col, row = row)
                     val existing = tileCache.get(key)
                     if (existing != null && !existing.isRecycled) continue
 
                     val tileX = col * TILE_SIZE_PX
                     val tileY = row * TILE_SIZE_PX
-                    val tw = min(TILE_SIZE_PX, fullWInt - tileX).coerceAtLeast(1)
-                    val th = min(TILE_SIZE_PX, fullHInt - tileY).coerceAtLeast(1)
-
-                    val tileCenterScreenX = pageScreenLeft + ((tileX + tw * 0.5f) / fullW) * scaledPageW
-                    val tileCenterScreenY = pageScreenTop + ((tileY + th * 0.5f) / fullH) * scaledPageH
-                    val dx = tileCenterScreenX - viewportCenterX
-                    val dy = tileCenterScreenY - viewportCenterY
-                    val distSq = dx * dx + dy * dy
-
-                    val isVisible = row in visMinRow..visMaxRow && col in visMinCol..visMaxCol
-                    val candidate = TileRenderCandidate(
+                    val tw = min(TILE_SIZE_PX, win.fullW - tileX).coerceAtLeast(1)
+                    val th = min(TILE_SIZE_PX, win.fullH - tileY).coerceAtLeast(1)
+                    val job = TileRenderJob(
                         key = key,
                         tileX = tileX,
                         tileY = tileY,
                         tileW = tw,
                         tileH = th,
-                        fullW = fullW,
-                        fullH = fullH,
-                        tier = tier,
-                        isPrefetch = !isVisible,
-                        distanceSqToCenter = distSq
+                        fullW = win.fullW,
+                        fullH = win.fullH,
+                        tier = win.tier
                     )
-                    if (isVisible) {
-                        visibleCandidates.add(candidate)
-                    } else {
-                        prefetchCandidates.add(candidate)
-                    }
+                    if (isVisible) pageVisible.add(job) else prefetchCandidates.add(job)
                 }
             }
+
+            pageVisible.sortWith(
+                compareBy<TileRenderJob> {
+                    val dc = it.key.col - centerCol
+                    val dr = it.key.row - centerRow
+                    dc * dc + dr * dr
+                }.thenBy { it.key.row }.thenBy { it.key.col }
+            )
+            missingVisible.addAll(pageVisible)
         }
 
-        if (visibleCandidates.isNotEmpty()) {
-            return visibleCandidates.minWithOrNull(
-                compareBy<TileRenderCandidate> { it.distanceSqToCenter }
-                    .thenBy { it.key.row }
-                    .thenBy { it.key.col }
-            )
-        }
-        return prefetchCandidates.minWithOrNull(
-            compareBy<TileRenderCandidate> { it.distanceSqToCenter }
-                .thenBy { it.key.row }
-                .thenBy { it.key.col }
-        )
-    }
-
-    // Track live viewport state for progressive block-by-block tile rendering (never clears cache!)
-    val tileViewportFlow = remember(docKey, documentVersion, baseViewportWidthInt) {
-        MutableStateFlow(
-            TileViewportSnapshot(
-                tier = activeTier,
-                zoom = zoomScale,
-                pan = panOffset,
-                scrollSignature = scrollSignature,
-                viewportSize = viewportSize
-            )
-        )
-    }
-
-    LaunchedEffect(activeTier, zoomScale, panOffset, scrollSignature, viewportSize) {
-        tileViewportFlow.value = TileViewportSnapshot(
-            tier = activeTier,
-            zoom = zoomScale,
-            pan = panOffset,
-            scrollSignature = scrollSignature,
-            viewportSize = viewportSize
-        )
-    }
-
-    // Progressive visible-block tile scheduler: renders one 512px tile at a time within ~45ms of
-    // movement, saves every finished tile into the persistent LruCache, and never clears on pan/touch.
-    LaunchedEffect(docKey, documentVersion, baseViewportWidthInt, gesturesDisabled, pages.size) {
-        val tileRenderer = latestRenderTile
-        if (tileRenderer == null || gesturesDisabled || pages.isEmpty()) return@LaunchedEffect
-
-        var lastProcessedViewportChangeMs = 0L
-        while (true) {
+        suspend fun renderAndStore(job: TileRenderJob) {
             ensureActive()
-            val snapshot = tileViewportFlow.value
-            val next = if (snapshot.tier >= 2 && snapshot.viewportSize.width > 0) {
-                findNextTileCandidate(snapshot)
-            } else {
-                null
-            }
+            if (latestActiveTier != job.tier) return
+            val existing = tileCache.get(job.key)
+            if (existing != null && !existing.isRecycled) return
 
-            if (next == null) {
-                // Suspend cleanly until user zooms into tier >= 2 or pans/scrolls to uncovered tiles
-                tileViewportFlow.first { latest ->
-                    latest.tier >= 2 &&
-                        latest.viewportSize.width > 0 &&
-                        findNextTileCandidate(latest) != null
-                }
-                // Short ~45ms settle before kicking off newly exposed edge blocks
-                delay(45L)
-                lastProcessedViewportChangeMs = System.currentTimeMillis()
-                continue
-            }
-
-            // Re-check gently if we just started moving and a new tile is queued
-            val elapsed = System.currentTimeMillis() - lastProcessedViewportChangeMs
-            if (elapsed < 0L) {
-                delay(45L)
-            }
-
-            // Skip if another block already populated this key or tier changed before render started
-            if (latestActiveTier != next.tier) continue
-            val existing = tileCache.get(next.key)
-            if (existing != null && !existing.isRecycled) continue
-
-            val normLeft = (next.tileX / next.fullW).coerceIn(0f, 1f)
-            val normTop = (next.tileY / next.fullH).coerceIn(0f, 1f)
-            val normRight = ((next.tileX + next.tileW) / next.fullW).coerceIn(normLeft, 1f)
-            val normBottom = ((next.tileY + next.tileH) / next.fullH).coerceIn(normTop, 1f)
-
-            var rendered: PdfViewportTile? = null
-            try {
-                rendered = tileRenderer(
-                    next.key.pageIndex,
-                    RectF(normLeft, normTop, normRight, normBottom),
-                    next.tier.toFloat(),
-                    next.tileW,
-                    next.tileH
+            val bitmap: Bitmap? = if (pyramidRenderer != null) {
+                pyramidRenderer(
+                    job.key.pageIndex,
+                    job.fullW,
+                    job.fullH,
+                    job.tileX,
+                    job.tileY,
+                    job.tileW,
+                    job.tileH
                 )
-                ensureActive()
-                if (rendered != null && !rendered.bitmap.isRecycled) {
-                    tileCache.put(next.key, rendered.bitmap)
+            } else {
+                val normLeft = (job.tileX.toFloat() / job.fullW.toFloat()).coerceIn(0f, 1f)
+                val normTop = (job.tileY.toFloat() / job.fullH.toFloat()).coerceIn(0f, 1f)
+                val normRight = ((job.tileX + job.tileW).toFloat() / job.fullW.toFloat()).coerceIn(normLeft, 1f)
+                val normBottom = ((job.tileY + job.tileH).toFloat() / job.fullH.toFloat()).coerceIn(normTop, 1f)
+                var rendered: PdfViewportTile? = null
+                try {
+                    rendered = fallbackRenderer?.invoke(
+                        job.key.pageIndex,
+                        RectF(normLeft, normTop, normRight, normBottom),
+                        job.tier.toFloat(),
+                        job.tileW,
+                        job.tileH
+                    )
+                    val out = rendered?.bitmap
                     rendered = null
-                    tileCacheVersion++
+                    out
+                } catch (cancel: CancellationException) {
+                    rendered?.let { latestReleaseTile(it.bitmap) }
+                    throw cancel
                 }
-            } catch (cancel: CancellationException) {
-                rendered?.let { latestReleaseTile(it.bitmap) }
-                throw cancel
+            }
+
+            ensureActive()
+            if (bitmap != null && !bitmap.isRecycled) {
+                tileCache.put(job.key, bitmap)
+                tileCacheVersion++
+            }
+        }
+
+        // 1. Render every missing visible tile sequentially first
+        for (job in missingVisible) {
+            renderAndStore(job)
+        }
+
+        // 2. Safe prefetch: ONLY prefetch the 1-tile surrounding margin if the combined visible +
+        //    prefetch tiles fit safely inside half of maxTileCacheKb so visible tiles are NEVER evicted.
+        val estimatedFootprintKb = (visibleTileCount + totalPrefetchCount) * 1024
+        if (estimatedFootprintKb <= maxTileCacheKb / 2) {
+            for (job in prefetchCandidates) {
+                renderAndStore(job)
             }
         }
     }
@@ -828,9 +823,9 @@ fun ZoomablePdfViewer(
                         items = pages,
                         key = { _, meta -> "${docKey}_${meta.pageIndex}" }
                     ) { _, pageMeta ->
-                        val pageWidthPt = pageMeta.widthPoints.coerceAtLeast(1).toFloat()
-                        val pageHeightPt = pageMeta.heightPoints.coerceAtLeast(1).toFloat()
-                        val aspectRatio = (pageWidthPt / pageHeightPt).coerceIn(0.35f, 2.5f)
+                        val pageWidthPt = pageMeta.widthPoints.coerceAtLeast(1)
+                        val pageHeightPt = pageMeta.heightPoints.coerceAtLeast(1)
+                        val aspectRatio = pageWidthPt.toFloat() / pageHeightPt.toFloat()
                         val baseHeightDp = viewportWidthDp / aspectRatio
                         val baseHeightPx = viewportWidthPx / aspectRatio
                         val bmp = renderedPages[pageMeta.pageIndex]
@@ -852,7 +847,7 @@ fun ZoomablePdfViewer(
                                         }
                                 ) {
                                     // Subscribe draw phase directly to tileCacheVersion so each finished
-                                    // 512px tile block pops in immediately without full recomposition churn.
+                                    // tile block paints immediately without restarting the render LaunchedEffect.
                                     val cacheRev = tileCacheVersion
                                     if (cacheRev < 0) return@Canvas
 
@@ -864,7 +859,7 @@ fun ZoomablePdfViewer(
                                     drawIntoCanvas { canvas ->
                                         val nativeCanvas = canvas.nativeCanvas
 
-                                        // Step A: Base page bitmap stretched cleanly across page bounds
+                                        // Step A: Base page bitmap stretched cleanly across exact page bounds
                                         if (!bmp.isRecycled) {
                                             val dstFull = RectF(0f, 0f, size.width, size.height)
                                             nativeCanvas.drawBitmap(bmp, null, dstFull, tilePaint)
@@ -872,31 +867,32 @@ fun ZoomablePdfViewer(
 
                                         if (!canDrawTiles) return@drawIntoCanvas
 
-                                        // Helper to paint all cached blocks for a single zoom tier
+                                        // Helper to paint all cached blocks for a single zoom tier with
+                                        // exact shared boundary coordinates and ZERO pixel overlap.
                                         fun drawTierTiles(tier: Int) {
                                             if (tier < 2) return
-                                            val fullW = (viewportWidthPx * tier).coerceAtLeast(1f)
-                                            val fullH = (fullW * (pageHeightPt / pageWidthPt)).coerceAtLeast(1f)
-                                            val fullWInt = ceil(fullW).toInt().coerceAtLeast(1)
-                                            val fullHInt = ceil(fullH).toInt().coerceAtLeast(1)
-                                            val numCols = ceil(fullW / TILE_SIZE_PX).toInt().coerceAtLeast(1)
-                                            val numRows = ceil(fullH / TILE_SIZE_PX).toInt().coerceAtLeast(1)
+                                            val fullW = (viewportWidthPx * tier).roundToInt().coerceAtLeast(1)
+                                            val fullH = (fullW.toFloat() * pageHeightPt.toFloat() / pageWidthPt.toFloat()).roundToInt().coerceAtLeast(1)
+                                            val numCols = ceil(fullW.toFloat() / TILE_SIZE_PX.toFloat()).toInt().coerceAtLeast(1)
+                                            val numRows = ceil(fullH.toFloat() / TILE_SIZE_PX.toFloat()).toInt().coerceAtLeast(1)
                                             val reusableDst = RectF()
+                                            val fullWF = fullW.toFloat()
+                                            val fullHF = fullH.toFloat()
 
                                             for (row in 0 until numRows) {
                                                 val tileY = row * TILE_SIZE_PX
-                                                val th = min(TILE_SIZE_PX, fullHInt - tileY).coerceAtLeast(1)
-                                                val dstTop = (tileY / fullH) * size.height
-                                                val dstBottom = ((tileY + th) / fullH) * size.height + 0.5f
+                                                val th = min(TILE_SIZE_PX, fullH - tileY).coerceAtLeast(1)
+                                                val dstTop = (tileY.toFloat() / fullHF) * size.height
+                                                val dstBottom = ((tileY + th).toFloat() / fullHF) * size.height
 
                                                 for (col in 0 until numCols) {
                                                     val tileBmp = tileCache.get(PdfTileKey(pageIdx, tier, col, row))
                                                     if (tileBmp == null || tileBmp.isRecycled) continue
 
                                                     val tileX = col * TILE_SIZE_PX
-                                                    val tw = min(TILE_SIZE_PX, fullWInt - tileX).coerceAtLeast(1)
-                                                    val dstLeft = (tileX / fullW) * size.width
-                                                    val dstRight = ((tileX + tw) / fullW) * size.width + 0.5f
+                                                    val tw = min(TILE_SIZE_PX, fullW - tileX).coerceAtLeast(1)
+                                                    val dstLeft = (tileX.toFloat() / fullWF) * size.width
+                                                    val dstRight = ((tileX + tw).toFloat() / fullWF) * size.width
 
                                                     reusableDst.set(dstLeft, dstTop, dstRight, dstBottom)
                                                     nativeCanvas.drawBitmap(tileBmp, null, reusableDst, tilePaint)
@@ -904,8 +900,7 @@ fun ZoomablePdfViewer(
                                             }
                                         }
 
-                                        // Step B: Draw previous/fallback tier underneath so zooming in/out
-                                        // transitions smoothly block-by-block until activeTier fills in.
+                                        // Step B: Draw previous tier underneath until activeTier fills in
                                         if (previousTier >= 2 && previousTier != activeTier) {
                                             drawTierTiles(previousTier)
                                         }

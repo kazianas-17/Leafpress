@@ -712,6 +712,18 @@ private fun QuickPreviewPdfBody(
                             targetWidthPx = targetWidthPx
                         )
                     },
+                    renderPyramidTile = { pageIndex, fullW, fullH, tileX, tileY, tileW, tileH ->
+                        container.renderEngine.renderPyramidTile(
+                            uriString = uriString,
+                            pageIndex = pageIndex,
+                            fullW = fullW,
+                            fullH = fullH,
+                            tileX = tileX,
+                            tileY = tileY,
+                            tileW = tileW,
+                            tileH = tileH
+                        )
+                    },
                     renderViewportTile = { pageIndex, tilePageRect, tileScale, bitmapW, bitmapH ->
                         container.renderEngine.renderViewportTile(
                             uriString = uriString,

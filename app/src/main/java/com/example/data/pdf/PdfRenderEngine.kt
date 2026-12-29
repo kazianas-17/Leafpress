@@ -570,8 +570,66 @@ class PdfRenderEngine(private val context: Context) : Closeable {
         }
     }
 
+    /**
+     * Renders a single fixed-grid pyramid tile with a [bleedPx] bleed gutter (default 8px)
+     * around `(tileX, tileY, tileW, tileH)` in virtual `(fullW x fullH)` page coordinates,
+     * then crops cleanly back to `(tileW x tileH)` and recycles the padded buffer so glyphs
+     * and Bangla conjuncts straddling tile edges are never clipped.
+     */
+    suspend fun renderPyramidTile(
+        uriString: String,
+        pageIndex: Int,
+        fullW: Int,
+        fullH: Int,
+        tileX: Int,
+        tileY: Int,
+        tileW: Int,
+        tileH: Int,
+        bleedPx: Int = DEFAULT_TILE_BLEED_PX
+    ): Bitmap? = withContext(renderDispatcher) {
+        if (isClosed.get() || fullW < 1 || fullH < 1 || tileW < 1 || tileH < 1) {
+            return@withContext null
+        }
+        val safeBleed = bleedPx.coerceIn(0, 32)
+        val paddedW = tileW + safeBleed * 2
+        val paddedH = tileH + safeBleed * 2
+
+        renderMutex.withLock {
+            if (isClosed.get()) return@withLock null
+            val renderer = getOrOpenRendererLocked(uriString) ?: return@withLock null
+            if (pageIndex < 0 || pageIndex >= renderer.pageCount) return@withLock null
+
+            var paddedBitmap: Bitmap? = null
+            try {
+                renderer.openPage(pageIndex).use { page ->
+                    val pageW = page.width.coerceAtLeast(1).toFloat()
+                    val pageH = page.height.coerceAtLeast(1).toFloat()
+
+                    val padded = Bitmap.createBitmap(paddedW, paddedH, Bitmap.Config.ARGB_8888)
+                    paddedBitmap = padded
+                    padded.eraseColor(Color.WHITE)
+
+                    val matrix = Matrix().apply {
+                        postScale(fullW.toFloat() / pageW, fullH.toFloat() / pageH)
+                        postTranslate((-tileX + safeBleed).toFloat(), (-tileY + safeBleed).toFloat())
+                    }
+                    page.render(padded, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                    val cleanTile = Bitmap.createBitmap(padded, safeBleed, safeBleed, tileW, tileH)
+                    padded.recycle()
+                    paddedBitmap = null
+                    cleanTile
+                }
+            } catch (_: Throwable) {
+                paddedBitmap?.recycle()
+                null
+            }
+        }
+    }
+
     companion object {
         const val MAX_TILE_DIMENSION_PX = 2048
+        const val DEFAULT_TILE_BLEED_PX = 8
         private const val MAX_TILE_BYTES = 8L * 1024L * 1024L
     }
 

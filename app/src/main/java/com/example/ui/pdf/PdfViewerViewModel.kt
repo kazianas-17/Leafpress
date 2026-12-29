@@ -272,6 +272,28 @@ class PdfViewerViewModel(
         )
     }
 
+    suspend fun renderPyramidTile(
+        pageIndex: Int,
+        fullW: Int,
+        fullH: Int,
+        tileX: Int,
+        tileY: Int,
+        tileW: Int,
+        tileH: Int
+    ): Bitmap? {
+        val state = _uiState.value
+        return renderEngine.renderPyramidTile(
+            uriString = state.effectiveRenderUriString,
+            pageIndex = pageIndex,
+            fullW = fullW,
+            fullH = fullH,
+            tileX = tileX,
+            tileY = tileY,
+            tileW = tileW,
+            tileH = tileH
+        )
+    }
+
     fun releaseTileBitmap(bitmap: Bitmap) {
         renderEngine.releaseTileBitmap(bitmap)
     }

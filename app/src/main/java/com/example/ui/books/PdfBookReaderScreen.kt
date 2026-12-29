@@ -312,6 +312,9 @@ fun PdfBookReaderScreen(
                         renderPage = { pageIndex, targetWidthPx ->
                             viewModel.renderPage(pageIndex, targetWidthPx)
                         },
+                        renderPyramidTile = { pageIndex, fullW, fullH, tileX, tileY, tileW, tileH ->
+                            viewModel.renderPyramidTile(pageIndex, fullW, fullH, tileX, tileY, tileW, tileH)
+                        },
                         renderViewportTile = { pageIndex, tilePageRect, tileScale, bitmapW, bitmapH ->
                             viewModel.renderViewportTile(
                                 pageIndex = pageIndex,
