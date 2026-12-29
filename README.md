@@ -150,5 +150,5 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 ## License
 
-Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for details.
-Also see the [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+Licensed under either the [MIT License](LICENSE-MIT) or the [Apache 2.0 License](LICENSE-APACHE) at your decision.
+Third party works keep their own licenses, listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
