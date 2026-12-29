@@ -308,6 +308,7 @@ fun PdfBookReaderScreen(
                         docKey = uiState.docKey,
                         documentVersion = uiState.documentVersion,
                         pages = uiState.pages,
+                        showControls = isTopBarVisible || uiState.isEditMode,
                         renderPage = { pageIndex, targetWidthPx ->
                             viewModel.renderPage(pageIndex, targetWidthPx)
                         },

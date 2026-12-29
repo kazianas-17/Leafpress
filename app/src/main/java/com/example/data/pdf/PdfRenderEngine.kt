@@ -495,7 +495,7 @@ class PdfRenderEngine(private val context: Context) : Closeable {
         bitmapWidthPx: Int,
         bitmapHeightPx: Int
     ): PdfViewportTile? = withContext(renderDispatcher) {
-        if (isClosed.get() || tileScale <= 1.0f || bitmapWidthPx < 2 || bitmapHeightPx < 2) {
+        if (isClosed.get() || tileScale <= 1.0f || bitmapWidthPx < 1 || bitmapHeightPx < 1) {
             return@withContext null
         }
 
@@ -507,8 +507,8 @@ class PdfRenderEngine(private val context: Context) : Closeable {
         val normH = normBottom - normTop
         if (normW <= 0.0001f || normH <= 0.0001f) return@withContext null
 
-        var safeW = bitmapWidthPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
-        var safeH = bitmapHeightPx.coerceIn(2, MAX_TILE_DIMENSION_PX)
+        var safeW = bitmapWidthPx.coerceIn(1, MAX_TILE_DIMENSION_PX)
+        var safeH = bitmapHeightPx.coerceIn(1, MAX_TILE_DIMENSION_PX)
         // Enforce strict ~8 MB memory cap on single zoomed viewport tile bitmaps
         val requestedBytes = safeW.toLong() * safeH.toLong() * 4L
         if (requestedBytes > MAX_TILE_BYTES) {

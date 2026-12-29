@@ -213,6 +213,7 @@ fun DocxViewerScreen(
                         docKey = uiState.pdfDocKey,
                         documentVersion = 1,
                         pages = uiState.pdfPages,
+                        showControls = isTopBarVisible,
                         renderPage = { pageIndex, targetWidthPx ->
                             viewModel.renderPdfPage(pageIndex, targetWidthPx)
                         },

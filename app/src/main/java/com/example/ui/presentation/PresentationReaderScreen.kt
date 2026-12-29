@@ -7,6 +7,11 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,14 +35,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -121,6 +129,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.pptx.PptxAlign
 import com.example.data.pptx.PptxLinkTarget
@@ -210,12 +219,12 @@ fun PresentationReaderScreen(
     var presentationStartIndex by rememberSaveable { mutableIntStateOf(0) }
     var isExportingPdf by remember { mutableStateOf(false) }
 
-    // Anti-accidental slide navigation state (handle drag + intentional popover)
+    // Unified reading chrome + anti-accidental slide navigation state
+    var showControls by remember { mutableStateOf(true) }
+    var isScrollPeeking by remember { mutableStateOf(false) }
     var isScrubbingHandle by remember { mutableStateOf(false) }
     var isScrubberOpen by remember { mutableStateOf(false) }
     var showJumpDialog by remember { mutableStateOf(false) }
-    var isHandleActive by remember { mutableStateOf(true) }
-    var navActivityNonce by remember { mutableIntStateOf(0) }
 
     // FIX 2: Own orientation state across both normal viewer and fullscreen Presentation Mode
     var isLandscape by rememberSaveable {
@@ -336,22 +345,22 @@ fun PresentationReaderScreen(
             }
         }
     }
-    // Wake right-edge fast-scrub handle while scrolling, then auto-fade after 2.5s idle
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling) {
-                isHandleActive = true
-                navActivityNonce++
-            }
+    val isScrolling by remember {
+        derivedStateOf { listState.isScrollInProgress }
+    }
+    // Brief 1.5s scroll peek for bottom slide pill and right-edge scrub handle during reading
+    LaunchedEffect(isScrolling, isScrubberOpen, isScrubbingHandle) {
+        if (isScrolling || isScrubberOpen || isScrubbingHandle) {
+            isScrollPeeking = true
+        } else if (isScrollPeeking) {
+            delay(1500L)
+            isScrollPeeking = false
         }
     }
-    LaunchedEffect(navActivityNonce, isScrubbingHandle, isScrubberOpen) {
-        if (isScrubbingHandle || isScrubberOpen) {
-            isHandleActive = true
-        } else {
-            isHandleActive = true
-            delay(2500L)
-            isHandleActive = false
+    // Dismiss expanded scrubber card immediately whenever controls hide
+    LaunchedEffect(showControls) {
+        if (!showControls) {
+            isScrubberOpen = false
         }
     }
 
@@ -524,178 +533,17 @@ fun PresentationReaderScreen(
             onExternalLinkClick = { url -> pendingExternalUrl = url }
         )
     } else {
+        val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val showChromeBars = isLoading || slideCount <= 0 || showControls
+        val showPagePillOverlay = !showControls && (isScrollPeeking || isScrubberOpen) && !isScrubbingHandle
+
         Scaffold(
-            topBar = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colorScheme.surfaceContainerLow)
-                        .statusBarsPadding()
-                ) {
-                    DocumentTopBar(
-                        title = displayName,
-                        onBack = onBack,
-                        actions = {
-                            extraTopBarActions()
-                        }
-                    )
-                    if (!isLoading && slideCount > 0) {
-                        HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.6f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "$slideCount ${if (slideCount == 1) "slide" else "slides"} · View-only",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-                                        applyViewportZoom(zoomScale - 0.25f, center, Offset.Zero)
-                                    },
-                                    enabled = zoomScale > 1.01f,
-                                    modifier = Modifier.testTag("pptx_zoom_out")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Remove,
-                                        contentDescription = "Zoom out"
-                                    )
-                                }
-                                Surface(
-                                    onClick = {
-                                        zoomScale = 1.0f
-                                        offsetX = 0f
-                                        offsetY = 0f
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (zoomScale > 1.01f) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.testTag("pptx_zoom_reset_pill")
-                                ) {
-                                    Text(
-                                        text = "${(zoomScale * 100f).roundToInt()}%",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (zoomScale > 1.01f) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-                                        applyViewportZoom(zoomScale + 0.25f, center, Offset.Zero)
-                                    },
-                                    enabled = zoomScale < 3.99f,
-                                    modifier = Modifier.testTag("pptx_zoom_in")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Zoom in"
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
             snackbarHost = {
-                SnackbarHost(hostState = snackbarHostState)
-            },
-            bottomBar = {
-                if (!isLoading && slideCount > 0) {
-                    Surface(
-                        color = colorScheme.surfaceContainerLow,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LeafpressPagePill(
-                                currentNumber = visibleSlideIndex + 1,
-                                totalCount = slideCount,
-                                unitLabel = "Slide",
-                                testTag = "pptx_slide_counter_pill",
-                                onClick = {
-                                    isScrubberOpen = !isScrubberOpen
-                                    isHandleActive = true
-                                    navActivityNonce++
-                                }
-                            )
-
-                            Button(
-                                onClick = {
-                                    isScrubberOpen = false
-                                    presentationStartIndex = visibleSlideIndex
-                                    isPresenting = true
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("pptx_present_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Present",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            FilledTonalButton(
-                                onClick = {
-                                    isScrubberOpen = false
-                                    createPdfLauncher.launch(suggestedPdfExportName(displayName))
-                                },
-                                enabled = !isExportingPdf,
-                                contentPadding = PaddingValues(horizontal = 14.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("pptx_export_pdf_button")
-                            ) {
-                                if (isExportingPdf) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.PictureAsPdf,
-                                        contentDescription = "Export as PDF",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "PDF",
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(bottom = if (showControls) 84.dp else 16.dp)
+                )
             },
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
@@ -837,6 +685,7 @@ fun PresentationReaderScreen(
                                 .onGloballyPositioned { viewportCoords = it }
                                 .pointerInput(Unit) {
                                     detectTapGestures(
+                                        onTap = { showControls = !showControls },
                                         onDoubleTap = { tapOffset ->
                                             if (zoomScale > 1.25f) {
                                                 zoomScale = 1.0f
@@ -916,8 +765,10 @@ fun PresentationReaderScreen(
                                 LazyColumn(
                                     state = listState,
                                     contentPadding = PaddingValues(
-                                        horizontal = 12.dp,
-                                        vertical = 12.dp
+                                        start = 12.dp,
+                                        end = 12.dp,
+                                        top = statusTopPadding + 112.dp,
+                                        bottom = navBottomPadding + 84.dp
                                     ),
                                     verticalArrangement = Arrangement.spacedBy(16.dp),
                                     modifier = Modifier
@@ -941,6 +792,7 @@ fun PresentationReaderScreen(
                                                 slideWidth = baseWidth,
                                                 slideHeight = baseHeight,
                                                 onLinkClick = { target -> handleDeckLink(target, slideIdx) },
+                                                onToggleControls = { showControls = !showControls },
                                                 onDoubleTap = { localTap, imageCoords ->
                                                     val vp = viewportCoords
                                                     val tapInViewport = if (vp != null && vp.isAttached && imageCoords != null && imageCoords.isAttached) {
@@ -975,18 +827,22 @@ fun PresentationReaderScreen(
                                 }
                             }
 
-                            // Right-edge drag-only capsule handle (anti-accidental: outside taps never jump)
+                            // Right-edge drag-only capsule handle: fully hidden (0f alpha, non-interactive)
+                            // during calm reading when controls are hidden and not scrolling.
+                            val showFastHandle = showControls || isScrollPeeking || isScrubbingHandle
                             if (slideCount > 1 && zoomScale <= 1.05f) {
                                 LeafpressFastScrubHandle(
                                     currentIndex = visibleSlideIndex,
                                     totalCount = slideCount,
                                     unitLabel = "Slide",
-                                    active = isHandleActive,
+                                    active = showFastHandle,
                                     isDragging = isScrubbingHandle,
                                     onDraggingChange = { dragging ->
                                         isScrubbingHandle = dragging
-                                        isHandleActive = true
-                                        navActivityNonce++
+                                        if (dragging) {
+                                            isScrubberOpen = false
+                                            isScrollPeeking = true
+                                        }
                                     },
                                     onScrubToIndex = { targetIdx ->
                                         scope.launch {
@@ -995,15 +851,19 @@ fun PresentationReaderScreen(
                                     },
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
-                                        .padding(vertical = 20.dp)
+                                        .padding(
+                                            top = statusTopPadding + 112.dp,
+                                            bottom = navBottomPadding + 88.dp
+                                        )
                                 )
                             }
 
                             // Outside-tap dismiss scrim when scrubber popover is expanded
-                            if (isScrubberOpen) {
+                            if (isScrubberOpen && showControls) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .zIndex(7f)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
@@ -1012,9 +872,33 @@ fun PresentationReaderScreen(
                                 )
                             }
 
-                            // Intentional floating scrubber popover expanded from the bottom pill
+                            // Brief scroll-peek floating slide pill shown only while scrolling with controls hidden
+                            AnimatedVisibility(
+                                visible = showPagePillOverlay,
+                                enter = fadeIn() + slideInVertically { it / 2 },
+                                exit = fadeOut() + slideOutVertically { it / 2 },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 18.dp)
+                                    .zIndex(6f)
+                            ) {
+                                LeafpressPagePill(
+                                    currentNumber = visibleSlideIndex + 1,
+                                    totalCount = slideCount,
+                                    unitLabel = "Slide",
+                                    testTag = "pptx_slide_counter_pill",
+                                    onClick = {
+                                        showControls = true
+                                        isScrubberOpen = true
+                                        isScrollPeeking = true
+                                    }
+                                )
+                            }
+
+                            // Intentional floating scrubber popover expanded from the pill (hides with controls)
                             LeafpressScrubberPopover(
-                                visible = isScrubberOpen,
+                                visible = isScrubberOpen && (showControls || isScrollPeeking),
                                 currentIndex = visibleSlideIndex,
                                 totalCount = slideCount,
                                 unitLabel = "Slide",
@@ -1022,7 +906,7 @@ fun PresentationReaderScreen(
                                     scope.launch {
                                         listState.scrollToItem(targetIdx.coerceIn(0, slideCount - 1))
                                     }
-                                    navActivityNonce++
+                                    isScrollPeeking = true
                                 },
                                 onOpenGoToDialog = {
                                     isScrubberOpen = false
@@ -1031,8 +915,197 @@ fun PresentationReaderScreen(
                                 onDismiss = { isScrubberOpen = false },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .navigationBarsPadding()
+                                    .padding(
+                                        horizontal = 16.dp,
+                                        vertical = if (showControls) 80.dp else 18.dp
+                                    )
+                                    .zIndex(8f)
                             )
+                        }
+                    }
+                }
+
+                // Overlaid Top Bar (smoothly hides/shows on tap with zero slide jump)
+                AnimatedVisibility(
+                    visible = showChromeBars,
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
+                    exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .zIndex(10f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
+                            .statusBarsPadding()
+                    ) {
+                        DocumentTopBar(
+                            title = displayName,
+                            onBack = onBack,
+                            actions = {
+                                extraTopBarActions()
+                            }
+                        )
+                        if (!isLoading && slideCount > 0) {
+                            HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "$slideCount ${if (slideCount == 1) "slide" else "slides"} · View-only",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                            applyViewportZoom(zoomScale - 0.25f, center, Offset.Zero)
+                                        },
+                                        enabled = zoomScale > 1.01f,
+                                        modifier = Modifier.testTag("pptx_zoom_out")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Remove,
+                                            contentDescription = "Zoom out"
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            zoomScale = 1.0f
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (zoomScale > 1.01f) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier.testTag("pptx_zoom_reset_pill")
+                                    ) {
+                                        Text(
+                                            text = "${(zoomScale * 100f).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (zoomScale > 1.01f) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                            applyViewportZoom(zoomScale + 0.25f, center, Offset.Zero)
+                                        },
+                                        enabled = zoomScale < 3.99f,
+                                        modifier = Modifier.testTag("pptx_zoom_in")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Zoom in"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Overlaid Bottom Bar (hides cleanly together with the top bar)
+                AnimatedVisibility(
+                    visible = !isLoading && slideCount > 0 && showControls,
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+                    exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .zIndex(10f)
+                ) {
+                    Surface(
+                        color = colorScheme.surfaceContainerLow.copy(alpha = 0.97f),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LeafpressPagePill(
+                                currentNumber = visibleSlideIndex + 1,
+                                totalCount = slideCount,
+                                unitLabel = "Slide",
+                                testTag = "pptx_slide_counter_pill",
+                                onClick = {
+                                    isScrubberOpen = !isScrubberOpen
+                                    isScrollPeeking = true
+                                }
+                            )
+
+                            Button(
+                                onClick = {
+                                    isScrubberOpen = false
+                                    presentationStartIndex = visibleSlideIndex
+                                    isPresenting = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("pptx_present_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Present",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    isScrubberOpen = false
+                                    createPdfLauncher.launch(suggestedPdfExportName(displayName))
+                                },
+                                enabled = !isExportingPdf,
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("pptx_export_pdf_button")
+                            ) {
+                                if (isExportingPdf) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.PictureAsPdf,
+                                        contentDescription = "Export as PDF",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "PDF",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1047,10 +1120,10 @@ fun PresentationReaderScreen(
             unitLabel = "Slide",
             onJumpToPage = { zeroBasedIdx ->
                 showJumpDialog = false
+                isScrollPeeking = true
                 scope.launch {
                     listState.scrollToItem(zeroBasedIdx.coerceIn(0, slideCount - 1))
                 }
-                navActivityNonce++
             },
             onDismiss = { showJumpDialog = false }
         )
@@ -1072,6 +1145,7 @@ private fun NativeDeckSlideCard(
     slideWidth: Dp,
     slideHeight: Dp,
     onLinkClick: (DeckLinkTarget) -> Unit,
+    onToggleControls: () -> Unit,
     onDoubleTap: (Offset, LayoutCoordinates?) -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -1137,6 +1211,8 @@ private fun NativeDeckSlideCard(
                                         )
                                         if (hit != null) {
                                             onLinkClick(hit.target)
+                                        } else {
+                                            onToggleControls()
                                         }
                                     }
                                 )

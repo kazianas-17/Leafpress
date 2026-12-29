@@ -154,9 +154,10 @@ fun LeafpressFastScrubHandle(
         safeIndex + 1
     }
 
+    val isVisible = active || isDragging
     val handleAlpha by animateFloatAsState(
-        targetValue = if (isDragging || active) 1f else 0.22f,
-        animationSpec = tween(durationMillis = if (isDragging || active) 160 else 320),
+        targetValue = if (isVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isVisible) 160 else 280),
         label = "fast_scrub_alpha"
     )
     val thumbWidth by animateDpAsState(
@@ -235,12 +236,9 @@ fun LeafpressFastScrubHandle(
             }
         }
 
-        // Right-edge capsule handle + non-blocking gesture detector
-        Box(
-            modifier = Modifier
-                .width(44.dp)
-                .fillMaxHeight()
-                .onSizeChanged { size -> trackHeightPx = size.height.toFloat() }
+        // Right-edge capsule handle + non-blocking gesture detector (disabled when fully hidden)
+        val interactionModifier = if (isVisible) {
+            Modifier
                 .semantics { contentDescription = cdHandle }
                 .testTag("leafpress_fast_scrub_track")
                 .pointerInput(thumbHeightPx, hitHalfHeightPx) {
@@ -298,6 +296,16 @@ fun LeafpressFastScrubHandle(
                         }
                     }
                 }
+        } else {
+            Modifier
+        }
+
+        Box(
+            modifier = Modifier
+                .width(44.dp)
+                .fillMaxHeight()
+                .onSizeChanged { size -> trackHeightPx = size.height.toFloat() }
+                .then(interactionModifier)
         ) {
             // Slim vertical capsule thumb anchored cleanly at the right edge
             Surface(
