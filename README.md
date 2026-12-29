@@ -6,7 +6,7 @@
   <h3>Free, open-source, zero-ads document viewer, distraction-free e-book reader and PDF toolkit .</h3>
 
   <p>
-    Merge, split, crop, organize, and annotate PDFs, or settle into a quiet reading sanctuary for EPUB, PDF, Word, Markdown, HTML, and TXT.<br />
+    Merge, split, crop, organize, and annotate PDFs, or settle into a quiet reading sanctuary for EPUB and PDF.<br />
     Zero ads, zero accounts, 100% offline: everything stays on your phone.
   </p>
 
@@ -65,6 +65,9 @@ Most mobile PDF apps bury simple tasks behind subscriptions, trackers, cloud upl
 - **Combine to PDF:** Turn images and existing PDFs into one unified PDF.
 - **Compress PDFs:** Reduce PDF files size by compressing.
 - **Annotate:** Highlight and mark up documents directly on-device.
+- **Watermark:** Add or remove watermark from PDF files.
+- **Lock & Unlock:** Encrypt any PDF file with password or remove encryption from a PDF file(requires   password first).
+- **Multi pages per sheet:** Add multiple PDF pages into one sheet for a draft.
 
 ### Distraction-Free Books Sanctuary
 - **Dedicated Books tab:** A quiet reading space strictly for **EPUB** and **PDF** books—completely free of PDF editing tools and clutter.
@@ -120,7 +123,7 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 * **Architecture:** MVVM & Clean Architecture, Kotlin Coroutines & StateFlow, lazy-loaded native `.so` bridges (`arm64-v8a`, `armeabi-v7a`, `x86_64`)
 * **PDF Engine:** Android `PdfRenderer` (high-DPI viewing) & native Rust `lopdf` (on-device merge, split, organize, rotate, compress, and clickable link extraction — no `PdfBox-Android`)
 * **Office Document Engines (View-Only, Native Rust):**
-  * **Word:** `storytold/wordcraft` (`.doc`, `.docx`, `.rtf`, `.odt`) + automatic Bijoy ANSI to Unicode Bangla pre-processing & bundled open metric-compatible fonts (`Carlito`, `Liberation`, `Noto Sans Bengali`)
+  * **Word:** `storytold/wordcraft` (`.doc`, `.docx`, `.rtf`, `.odt`) 
   * **Spreadsheets:** `storytold/gridcraft` (`.xlsx`, `.xls`, `.xlsb`, `.ods`, `.csv`) with styling, merged cells, number formatting, and embedded images
   * **Presentations:** `storytold/deckcraft` (`.pptx`, `.ppt`, `.potx`, `.ppsx`) CPU slide rasterization (`vello_cpu`) with fullscreen Presentation Mode and clickable links
 * **E-Books & Text Parsing:** Native Android `XmlPullParser` + `ZipInputStream` (lightweight pure-Kotlin EPUB, Markdown, HTML, and TXT reader)
