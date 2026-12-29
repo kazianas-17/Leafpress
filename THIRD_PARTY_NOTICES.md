@@ -23,7 +23,7 @@
 - Models: https://github.com/tesseract-ocr/tessdata_fast
 - License: Apache License, Version 2.0
 - Copyright: Tesseract OCR contributors and Google LLC.
-- Licensed under the Apache License, Version 2.0 (see full Apache 2.0 license text included in this notice / http://www.apache.org/licenses/LICENSE-2.0).
+- Licensed under the Apache License, Version 2.0 (see full Apache 2.0 license text included in this repository / http://www.apache.org/licenses/LICENSE-2.0).
 
 ### Leptonica (v1.85.0)
 - Source: https://github.com/DanBloomberg/leptonica
@@ -53,7 +53,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - Source: https://github.com/google/cpu_features
 - License: Apache License, Version 2.0
 - Copyright Google LLC.
-- Licensed under the Apache License, Version 2.0 (see full Apache 2.0 license text included in this notice / http://www.apache.org/licenses/LICENSE-2.0).
+- Licensed under the Apache License, Version 2.0 (see full Apache 2.0 license text included in this repository / http://www.apache.org/licenses/LICENSE-2.0).
 
 - Used for view-only `.pptx`, `.ppt`, `.potx`, and `.ppsx` slide rendering and link extraction.
 
