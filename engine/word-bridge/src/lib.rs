@@ -5,7 +5,6 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
 use std::sync::Once;
 
 static INIT_FONTS: Once = Once::new();
@@ -4092,7 +4091,7 @@ mod pdf_toolkit_phase2 {
                     );
                     removed += r;
                     if keep {
-                        kept_kids.push(*kid);
+                        kept_kids.push(kid.clone());
                     }
                 }
                 other => kept_kids.push(other.clone()),
