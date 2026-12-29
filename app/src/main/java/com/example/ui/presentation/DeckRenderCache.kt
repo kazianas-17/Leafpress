@@ -52,23 +52,7 @@ internal data class CachedDeckSlide(
  * extracting any bundled font assets if not yet present.
  */
 internal fun ensureSharedWordFontsDir(context: Context): File {
-    val targetDir = File(context.filesDir, "word-fonts")
-    if (!targetDir.exists()) {
-        targetDir.mkdirs()
-    }
-    val assetFonts = runCatching { context.assets.list("word-fonts").orEmpty() }
-        .getOrDefault(emptyArray())
-    for (fileName in assetFonts) {
-        val outFile = File(targetDir, fileName)
-        if (!outFile.exists() || outFile.length() == 0L) {
-            runCatching {
-                context.assets.open("word-fonts/$fileName").use { input ->
-                    outFile.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
-        }
-    }
-    return targetDir
+    return com.leafpress.app.engine.WordNativeBridge.ensureFontsDir(context)
 }
 
 /**

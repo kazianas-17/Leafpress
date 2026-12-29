@@ -25,25 +25,34 @@ import java.util.Locale
  */
 object WordDocumentConverter {
 
-    private const val CACHE_SCHEMA_SALT = "wordcraft_v1"
+    private const val CACHE_SCHEMA_SALT = "wordcraft_v2"
     private const val CACHE_DIR_NAME = "word_pdf_cache"
     private const val TEMP_DIR_NAME = "word_tmp"
     private const val MAX_CACHE_BYTES = 100L * 1024L * 1024L // 100 MB cap
 
     val SUPPORTED_EXTENSIONS = setOf(".doc", ".docx", ".rtf", ".odt")
 
+    private fun normalizeBijoyMode(bijoyMode: String): String =
+        when (bijoyMode.lowercase(Locale.US)) {
+            "force", "off", "auto" -> bijoyMode.lowercase(Locale.US)
+            else -> "auto"
+        }
+
     suspend fun convertToCachedPdf(
         context: Context,
         uri: Uri,
-        displayName: String? = null
+        displayName: String? = null,
+        bijoyMode: String = "auto"
     ): Result<File> = withContext(Dispatchers.IO) {
+        val mode = normalizeBijoyMode(bijoyMode)
         if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
             val localFile = File(uri.path!!)
             if (localFile.exists() && localFile.isFile) {
                 return@withContext convertToCachedPdf(
                     context = context,
                     inputFile = localFile,
-                    displayName = displayName ?: localFile.name
+                    displayName = displayName ?: localFile.name,
+                    bijoyMode = mode
                 )
             }
         }
@@ -66,7 +75,7 @@ object WordDocumentConverter {
 
         try {
             val hash = context.contentResolver.openInputStream(uri)?.use { stream ->
-                copyAndHashToTempFile(stream, tempInput)
+                copyAndHashToTempFile(stream, tempInput, mode)
             } ?: return@withContext Result.failure(
                 IllegalStateException("Unable to open source document stream.")
             )
@@ -77,22 +86,18 @@ object WordDocumentConverter {
                 )
             }
 
-            val cachedPdf = File(cacheDir, "$hash.pdf")
+            val cachedPdf = File(cacheDir, "${hash}_$mode.pdf")
             if (cachedPdf.exists() && cachedPdf.length() > 0L) {
                 cachedPdf.setLastModified(System.currentTimeMillis())
                 return@withContext Result.success(cachedPdf)
             }
 
-            preparedFile = if (ext == ".docx") {
-                BijoyToUnicodePreProcessor.preprocessIfNeeded(context, tempInput)
-            } else {
-                tempInput
-            }
-
-            val conversionResult = WordNativeBridge.convertToPdf(
-                context = context,
-                inputFile = preparedFile,
-                outputPdf = tempOutPdf
+            val fontDir = WordNativeBridge.ensureFontsDir(context)
+            val conversionResult = WordNativeBridge.convertToPdfWithOptions(
+                inputFile = tempInput,
+                outputFile = tempOutPdf,
+                fontDir = fontDir,
+                bijoyMode = mode
             )
             if (conversionResult.isFailure) {
                 return@withContext Result.failure(
@@ -119,8 +124,10 @@ object WordDocumentConverter {
     suspend fun convertToCachedPdf(
         context: Context,
         inputFile: File,
-        displayName: String? = null
+        displayName: String? = null,
+        bijoyMode: String = "auto"
     ): Result<File> = withContext(Dispatchers.IO) {
+        val mode = normalizeBijoyMode(bijoyMode)
         if (!inputFile.exists() || inputFile.length() == 0L) {
             return@withContext Result.failure(
                 IllegalArgumentException("Source document does not exist: ${inputFile.name}")
@@ -144,25 +151,21 @@ object WordDocumentConverter {
 
         try {
             val hash = FileInputStream(inputFile).use { stream ->
-                copyAndHashToTempFile(stream, tempInput)
+                copyAndHashToTempFile(stream, tempInput, mode)
             }
 
-            val cachedPdf = File(cacheDir, "$hash.pdf")
+            val cachedPdf = File(cacheDir, "${hash}_$mode.pdf")
             if (cachedPdf.exists() && cachedPdf.length() > 0L) {
                 cachedPdf.setLastModified(System.currentTimeMillis())
                 return@withContext Result.success(cachedPdf)
             }
 
-            preparedFile = if (ext == ".docx") {
-                BijoyToUnicodePreProcessor.preprocessIfNeeded(context, tempInput)
-            } else {
-                tempInput
-            }
-
-            val conversionResult = WordNativeBridge.convertToPdf(
-                context = context,
-                inputFile = preparedFile,
-                outputPdf = tempOutPdf
+            val fontDir = WordNativeBridge.ensureFontsDir(context)
+            val conversionResult = WordNativeBridge.convertToPdfWithOptions(
+                inputFile = tempInput,
+                outputFile = tempOutPdf,
+                fontDir = fontDir,
+                bijoyMode = mode
             )
             if (conversionResult.isFailure) {
                 return@withContext Result.failure(
@@ -224,9 +227,13 @@ object WordDocumentConverter {
     }
 
     /**
-     * Computes SHA-256 of `(sourceBytes + fileSize + "wordcraft_v1")` while copying to [destFile].
+     * Computes SHA-256 of `(sourceBytes + fileSize + "wordcraft_v2_<bijoyMode>")` while copying to [destFile].
      */
-    internal fun copyAndHashToTempFile(input: InputStream, destFile: File): String {
+    internal fun copyAndHashToTempFile(
+        input: InputStream,
+        destFile: File,
+        bijoyMode: String = "auto"
+    ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         var totalBytes = 0L
         FileOutputStream(destFile).use { output ->
@@ -241,7 +248,7 @@ object WordDocumentConverter {
             output.flush()
         }
         digest.update(totalBytes.toString().toByteArray(Charsets.UTF_8))
-        digest.update(CACHE_SCHEMA_SALT.toByteArray(Charsets.UTF_8))
+        digest.update("${CACHE_SCHEMA_SALT}_${normalizeBijoyMode(bijoyMode)}".toByteArray(Charsets.UTF_8))
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 

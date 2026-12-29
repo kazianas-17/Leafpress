@@ -51,7 +51,9 @@ data class DocxViewerUiState(
     val cachedPdfUriString: String? = null,
     val pdfDocKey: String = "",
     val pdfPages: List<PdfPageMetadata> = emptyList(),
-    val canFallbackToHtml: Boolean = false
+    val canFallbackToHtml: Boolean = false,
+    val bijoyMode: String = "auto",
+    val conversionGeneration: Int = 0
 )
 
 class DocxViewerViewModel(
@@ -95,12 +97,43 @@ class DocxViewerViewModel(
         loadDocumentInternal(tokens)
     }
 
-    private fun loadDocumentInternal(tokens: DocxThemeTokens) {
+    fun setBijoyMode(mode: String, tokens: DocxThemeTokens) {
+        val normalized = when (mode.lowercase()) {
+            "force", "off", "auto" -> mode.lowercase()
+            else -> "auto"
+        }
+        val current = _uiState.value
+        if (current.bijoyMode == normalized && current.isUsingPdfMode) return
+        val nextGen = current.conversionGeneration + 1
+        _uiState.update {
+            it.copy(
+                bijoyMode = normalized,
+                conversionGeneration = nextGen,
+                loadingMessage = when (normalized) {
+                    "force" -> "Converting Bijoy Bangla to Unicode…"
+                    "off" -> "Rendering original encoding…"
+                    else -> "Re-rendering with Auto-detect…"
+                }
+            )
+        }
+        hasLoadedOnce = true
+        loadDocumentInternal(tokens, bijoyMode = normalized, generation = nextGen)
+    }
+
+    private fun loadDocumentInternal(
+        tokens: DocxThemeTokens,
+        bijoyMode: String = _uiState.value.bijoyMode,
+        generation: Int = _uiState.value.conversionGeneration
+    ) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = true,
-                    loadingMessage = "Rendering document layout...",
+                    loadingMessage = if (generation == 0) {
+                        "Rendering document layout..."
+                    } else {
+                        it.loadingMessage
+                    },
                     errorMessage = null,
                     nativeErrorMessage = null,
                     isNativeErrorBannerVisible = false
@@ -112,21 +145,25 @@ class DocxViewerViewModel(
                     val result = WordDocumentConverter.convertToCachedPdf(
                         context = appContext,
                         uri = Uri.parse(initialUriString),
-                        displayName = initialDisplayName
+                        displayName = initialDisplayName,
+                        bijoyMode = bijoyMode
                     )
                     val pdfFile = result.getOrNull()
                     if (pdfFile != null && pdfFile.exists() && pdfFile.length() > 0L) {
                         try {
                             val pdfUriStr = Uri.fromFile(pdfFile).toString()
                             val pages = renderEngine.loadDocumentMetadata(pdfUriStr)
+                            val newDocKey = "word_${pdfFile.name}_${bijoyMode}_g$generation"
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
                                     isUsingPdfMode = true,
                                     cachedPdfFile = pdfFile,
                                     cachedPdfUriString = pdfUriStr,
-                                    pdfDocKey = "word_${pdfFile.name}",
+                                    pdfDocKey = newDocKey,
                                     pdfPages = pages,
+                                    bijoyMode = bijoyMode,
+                                    conversionGeneration = generation,
                                     errorMessage = null,
                                     nativeErrorMessage = null,
                                     isNativeErrorBannerVisible = false
@@ -217,7 +254,7 @@ class DocxViewerViewModel(
         return renderEngine.renderPage(
             uriString = uri,
             docKey = state.pdfDocKey,
-            docVersion = 1,
+            docVersion = state.conversionGeneration + 1,
             pageIndex = pageIndex,
             targetWidthPx = targetWidthPx
         )
@@ -274,7 +311,7 @@ class DocxViewerViewModel(
             scope = scope,
             uriString = uri,
             docKey = state.pdfDocKey,
-            docVersion = 1,
+            docVersion = state.conversionGeneration + 1,
             currentPage = currentPage,
             pageCount = state.pdfPages.size,
             targetWidthPx = targetWidthPx

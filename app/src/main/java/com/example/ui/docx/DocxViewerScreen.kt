@@ -44,24 +44,32 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -69,6 +77,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +93,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -93,6 +103,7 @@ import com.example.R
 import com.example.data.docx.DocxThemeTokens
 import com.example.data.pdf.PdfLinkCache
 import com.example.domain.model.RecentDocument
+import com.example.domain.model.isWordFamily
 import com.example.ui.components.DocumentTopBar
 import com.example.ui.components.ExternalLinkConfirmSheet
 import com.example.ui.components.LinkLauncher
@@ -120,6 +131,8 @@ fun DocxViewerScreen(
     val pdfListState = rememberLazyListState()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showBanglaEncodingDialog by remember { mutableStateOf(false) }
 
     // Auto-hiding reading chrome: starts visible, auto-hides after 2.5s, hides on scroll down,
     // shows on scroll up, and toggles on single tap.
@@ -140,10 +153,12 @@ fun DocxViewerScreen(
         viewModel.loadWithTheme(tokens)
     }
 
-    LaunchedEffect(uiState.isLoading, autoHideTrigger) {
-        if (!uiState.isLoading && uiState.errorMessage == null && isTopBarVisible) {
+    LaunchedEffect(uiState.isLoading, autoHideTrigger, showOverflowMenu, showBanglaEncodingDialog) {
+        if (!uiState.isLoading && uiState.errorMessage == null && isTopBarVisible && !showOverflowMenu && !showBanglaEncodingDialog) {
             delay(2500L)
-            isTopBarVisible = false
+            if (!showOverflowMenu && !showBanglaEncodingDialog) {
+                isTopBarVisible = false
+            }
         }
     }
 
@@ -211,7 +226,7 @@ fun DocxViewerScreen(
                 uiState.isUsingPdfMode && uiState.pdfPages.isNotEmpty() -> {
                     ZoomablePdfViewer(
                         docKey = uiState.pdfDocKey,
-                        documentVersion = 1,
+                        documentVersion = uiState.conversionGeneration + 1,
                         pages = uiState.pdfPages,
                         showControls = isTopBarVisible,
                         renderPage = { pageIndex, targetWidthPx ->
@@ -458,6 +473,52 @@ fun DocxViewerScreen(
                                 contentDescription = "Print or Save via System PDF"
                             )
                         }
+                        if (uiState.documentType.isWordFamily) {
+                            Box {
+                                IconButton(
+                                    onClick = { showOverflowMenu = true },
+                                    enabled = !uiState.isLoading,
+                                    modifier = Modifier.testTag("docx_more_options_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = stringResource(R.string.cd_more_options)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text("Bangla Encoding")
+                                                Text(
+                                                    text = when (uiState.bijoyMode) {
+                                                        "force" -> "Force Bijoy → Unicode"
+                                                        "off" -> "Original (Off)"
+                                                        else -> "Auto-detect"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Translate,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showBanglaEncodingDialog = true
+                                        },
+                                        modifier = Modifier.testTag("docx_bangla_encoding_menu_item")
+                                    )
+                                }
+                            }
+                        }
                     }
                 )
             }
@@ -538,6 +599,66 @@ fun DocxViewerScreen(
         url = pendingExternalUrl,
         onDismiss = { pendingExternalUrl = null }
     )
+
+    if (showBanglaEncodingDialog) {
+        val options = listOf(
+            Triple("auto", "Auto-detect (Default)", "Automatically detects Bijoy ANSI Bangla text"),
+            Triple("force", "Force Bijoy → Unicode", "Always converts legacy Bijoy ANSI fonts"),
+            Triple("off", "Original (Off)", "Keeps original document encoding unchanged")
+        )
+        AlertDialog(
+            onDismissRequest = { showBanglaEncodingDialog = false },
+            title = { Text("Fix Bijoy Bangla") },
+            text = {
+                Column(modifier = Modifier.selectableGroup()) {
+                    options.forEach { (mode, title, subtitle) ->
+                        val selected = uiState.bijoyMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = selected,
+                                    onClick = {
+                                        showBanglaEncodingDialog = false
+                                        viewModel.setBijoyMode(mode, tokens)
+                                    },
+                                    role = Role.RadioButton
+                                )
+                                .padding(vertical = 10.dp)
+                                .testTag("docx_bijoy_mode_$mode"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = null
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showBanglaEncodingDialog = false },
+                    modifier = Modifier.testTag("docx_bijoy_dialog_close")
+                ) {
+                    Text(stringResource(R.string.cd_close))
+                }
+            }
+        )
+    }
 }
 
 @Composable
