@@ -3,6 +3,10 @@ name: Build Leafpress OCR Engine
 on:
   workflow_dispatch:
     inputs:
+      cpu_features_ref:
+        description: "Pinned google/cpu_features tag"
+        required: true
+        default: "v0.9.0"
       leptonica_ref:
         description: "Pinned DanBloomberg/leptonica tag"
         required: true
@@ -27,6 +31,14 @@ jobs:
     steps:
       - name: Checkout Leafpress
         uses: actions/checkout@v4
+
+      - name: Checkout cpu_features (${{ inputs.cpu_features_ref || 'v0.9.0' }})
+        uses: actions/checkout@v4
+        with:
+          repository: google/cpu_features
+          ref: ${{ inputs.cpu_features_ref || 'v0.9.0' }}
+          path: third_party/cpu_features
+          fetch-depth: 1
 
       - name: Checkout Leptonica (${{ inputs.leptonica_ref || '1.85.0' }})
         uses: actions/checkout@v4
@@ -65,7 +77,7 @@ jobs:
           test -d "$NDK_DIR"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
 
-      - name: Build Leptonica + Tesseract 5 + libleafpress_ocr.so (${{ matrix.abi }})
+      - name: Build cpu_features + Leptonica + Tesseract 5 + libleafpress_ocr.so (${{ matrix.abi }})
         run: |
           set -euo pipefail
           ABI="${{ matrix.abi }}"
@@ -73,12 +85,13 @@ jobs:
           DEPS_DIR="$PWD/deps-install/$ABI"
           COMMON_FLAGS="-O2 -ffunction-sections -fdata-sections"
 
-          ABI_EXTRA_FLAGS=()
+          ABI_COMMON_FLAGS=()
+          TESS_EXTRA_FLAGS=()
           if [ "$ABI" = "armeabi-v7a" ]; then
-            ABI_EXTRA_FLAGS+=(-DANDROID_ARM_NEON=TRUE)
+            ABI_COMMON_FLAGS+=(-DANDROID_ARM_NEON=TRUE)
           fi
           if [ "$ABI" = "x86_64" ]; then
-            ABI_EXTRA_FLAGS+=(
+            TESS_EXTRA_FLAGS+=(
               -DHAVE_AVX=OFF
               -DHAVE_AVX2=OFF
               -DHAVE_AVX512F=OFF
@@ -87,7 +100,77 @@ jobs:
             )
           fi
 
-          echo "=== 1/3 Building Leptonica (static) ==="
+          echo "=== 1/4 Building cpu_features + CpuFeaturesNdkCompat (static) ==="
+          cmake -S third_party/cpu_features -B "build-cpufeat/$ABI" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+            -DANDROID_ABI="$ABI" \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_FLAGS="$COMMON_FLAGS" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_EXECUTABLE=OFF \
+            "${ABI_COMMON_FLAGS[@]}"
+          cmake --build "build-cpufeat/$ABI" -j"$(nproc)"
+          cmake --install "build-cpufeat/$ABI"
+
+          if [ ! -f "$DEPS_DIR/lib/cmake/CpuFeaturesNdkCompat/CpuFeaturesNdkCompatConfig.cmake" ]; then
+            mkdir -p "ndk-compat-src/$ABI"
+          cat << 'EOF' > "ndk-compat-src/$ABI/CMakeLists.txt"
+          cmake_minimum_required(VERSION 3.18)
+          project(CpuFeaturesNdkCompat C)
+          set(CMAKE_C_STANDARD 99)
+          add_library(ndk_compat STATIC "${CPU_FEATURES_SRC}/ndk_compat/cpu-features.c")
+          target_include_directories(ndk_compat PUBLIC
+              "${CPU_FEATURES_SRC}/ndk_compat"
+              "${CPU_FEATURES_SRC}/include"
+          )
+          set_target_properties(ndk_compat PROPERTIES POSITION_INDEPENDENT_CODE ON)
+          EOF
+            cmake -S "ndk-compat-src/$ABI" -B "build-ndk-compat/$ABI" -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+              -DANDROID_ABI="$ABI" \
+              -DANDROID_PLATFORM=android-24 \
+              -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_FLAGS="$COMMON_FLAGS" \
+              -DCPU_FEATURES_SRC="$PWD/third_party/cpu_features" \
+              "${ABI_COMMON_FLAGS[@]}"
+            cmake --build "build-ndk-compat/$ABI" -j"$(nproc)"
+
+            mkdir -p "$DEPS_DIR/lib/cmake/CpuFeaturesNdkCompat" "$DEPS_DIR/include"
+            cp "build-ndk-compat/$ABI/libndk_compat.a" "$DEPS_DIR/lib/libndk_compat.a"
+            cp "$PWD/third_party/cpu_features/ndk_compat/cpu-features.h" "$DEPS_DIR/include/cpu-features.h"
+
+          cat << 'EOF' > "$DEPS_DIR/lib/cmake/CpuFeaturesNdkCompat/CpuFeaturesNdkCompatConfig.cmake"
+          get_filename_component(_deps "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+          if(NOT TARGET CpuFeatures::ndk_compat)
+            add_library(CpuFeatures::ndk_compat STATIC IMPORTED)
+            set_target_properties(CpuFeatures::ndk_compat PROPERTIES
+              IMPORTED_LOCATION "${_deps}/lib/libndk_compat.a"
+              INTERFACE_INCLUDE_DIRECTORIES "${_deps}/include"
+              INTERFACE_LINK_LIBRARIES "${_deps}/lib/libcpu_features.a;dl"
+            )
+          endif()
+          if(NOT TARGET CpuFeaturesNdkCompat::ndk_compat)
+            add_library(CpuFeaturesNdkCompat::ndk_compat STATIC IMPORTED)
+            set_target_properties(CpuFeaturesNdkCompat::ndk_compat PROPERTIES
+              IMPORTED_LOCATION "${_deps}/lib/libndk_compat.a"
+              INTERFACE_INCLUDE_DIRECTORIES "${_deps}/include"
+              INTERFACE_LINK_LIBRARIES "${_deps}/lib/libcpu_features.a;dl"
+            )
+          endif()
+          set(CpuFeaturesNdkCompat_FOUND TRUE)
+          set(CpuFeaturesNdkCompat_INCLUDE_DIRS "${_deps}/include")
+          set(CpuFeaturesNdkCompat_LIBRARIES CpuFeatures::ndk_compat)
+          EOF
+          fi
+
+          echo "=== 2/4 Building Leptonica (static) ==="
           cmake -S third_party/leptonica -B "build-lept/$ABI" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
             -DANDROID_ABI="$ABI" \
@@ -95,6 +178,8 @@ jobs:
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DCMAKE_C_FLAGS="$COMMON_FLAGS" \
             -DCMAKE_CXX_FLAGS="$COMMON_FLAGS" \
             -DBUILD_SHARED_LIBS=OFF \
@@ -116,11 +201,11 @@ jobs:
             -DCMAKE_DISABLE_FIND_PACKAGE_WebP=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_OpenJPEG=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON \
-            "${ABI_EXTRA_FLAGS[@]}"
+            "${ABI_COMMON_FLAGS[@]}"
           cmake --build "build-lept/$ABI" -j"$(nproc)"
           cmake --install "build-lept/$ABI"
 
-          echo "=== 2/3 Building Tesseract 5 (LSTM-only static) ==="
+          echo "=== 3/4 Building Tesseract 5 (LSTM-only static) ==="
           cmake -S third_party/tesseract -B "build-tess/$ABI" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
             -DANDROID_ABI="$ABI" \
@@ -128,8 +213,11 @@ jobs:
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$DEPS_DIR" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
             -DCMAKE_PREFIX_PATH="$DEPS_DIR" \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DLeptonica_DIR="$DEPS_DIR/lib/cmake/leptonica" \
+            -DCpuFeaturesNdkCompat_DIR="$DEPS_DIR/lib/cmake/CpuFeaturesNdkCompat" \
             -DCMAKE_C_FLAGS="$COMMON_FLAGS" \
             -DCMAKE_CXX_FLAGS="$COMMON_FLAGS" \
             -DBUILD_SHARED_LIBS=OFF \
@@ -152,11 +240,12 @@ jobs:
             -DCMAKE_DISABLE_FIND_PACKAGE_Cairo=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON \
-            "${ABI_EXTRA_FLAGS[@]}"
+            "${ABI_COMMON_FLAGS[@]}" \
+            "${TESS_EXTRA_FLAGS[@]}"
           cmake --build "build-tess/$ABI" -j"$(nproc)"
           cmake --install "build-tess/$ABI"
 
-          echo "=== 3/3 Building libleafpress_ocr.so (16KB aligned) ==="
+          echo "=== 4/4 Building libleafpress_ocr.so (16KB aligned) ==="
           cmake -S engine/ocr-bridge -B "build-ocr/$ABI" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
             -DANDROID_ABI="$ABI" \
@@ -164,7 +253,7 @@ jobs:
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE=Release \
             -DDEPS_DIR="$DEPS_DIR" \
-            "${ABI_EXTRA_FLAGS[@]}"
+            "${ABI_COMMON_FLAGS[@]}"
           cmake --build "build-ocr/$ABI" -j"$(nproc)"
 
           mkdir -p "jniLibs/$ABI"

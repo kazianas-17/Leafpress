@@ -10,6 +10,8 @@ endif()
 
 find_library(TESSERACT_LIB NAMES tesseract PATHS "${DEPS_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 find_library(LEPTONICA_LIB NAMES leptonica lept PATHS "${DEPS_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+find_library(NDK_COMPAT_LIB NAMES ndk_compat cpufeatures_ndk_compat PATHS "${DEPS_DIR}/lib" NO_DEFAULT_PATH)
+find_library(CPU_FEATURES_LIB NAMES cpu_features PATHS "${DEPS_DIR}/lib" NO_DEFAULT_PATH)
 
 add_library(leafpress_ocr SHARED src/ocr_jni.cpp)
 
@@ -37,7 +39,10 @@ target_link_options(leafpress_ocr PRIVATE
 target_link_libraries(leafpress_ocr PRIVATE
     "${TESSERACT_LIB}"
     "${LEPTONICA_LIB}"
+    $<$<BOOL:${NDK_COMPAT_LIB}>:${NDK_COMPAT_LIB}>
+    $<$<BOOL:${CPU_FEATURES_LIB}>:${CPU_FEATURES_LIB}>
     z
     log
+    dl
     m
 )
