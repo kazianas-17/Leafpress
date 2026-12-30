@@ -150,9 +150,11 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 ## Support
 
-A star means a lot 🌟. You can also make donations via Patreon.
+A star means a lot 🌟. You can also support development on Patreon:
 
-[![Support on Patreon](https://img.shields.io/badge/Patreon-Support%20Leafpress-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/cw/AnasAhsan)
+<a href="https://www.patreon.com/YOUR_USERNAME" target="_blank">
+  <img src="assets/patreon-card.svg" alt="Support Leafpress on Patreon" width="360" />
+</a>
 
 ---
 
