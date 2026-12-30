@@ -148,7 +148,7 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 ---
 
-**## Support this project**
+## Support
 
 A star means a lot 🌟. You can also make donations via Patreon.
 
