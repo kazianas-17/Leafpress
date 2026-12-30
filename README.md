@@ -152,7 +152,7 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 A star means a lot 🌟. You can also support development on Patreon:
 
-<a href="https://www.patreon.com/YOUR_USERNAME" target="_blank">
+<a href="https://www.patreon.com/cw/AnasAhsan" target="_blank">
   <img src="assets/patreon-card.svg" alt="Support Leafpress on Patreon" width="360" />
 </a>
 
