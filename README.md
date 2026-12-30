@@ -148,6 +148,14 @@ Download the latest signed APK directly from the **[Releases](https://github.com
 
 ---
 
+**## Support this project**
+
+A star means a lot 🌟. You can also make donations via Patreon.
+
+[![Support on Patreon](https://img.shields.io/badge/Patreon-Support%20Leafpress-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/cw/AnasAhsan)
+
+---
+
 ## License
 
 Licensed under either the [MIT License](LICENSE-MIT) or the [Apache 2.0 License](LICENSE-APACHE) at your decision.
