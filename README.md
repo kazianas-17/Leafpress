@@ -68,6 +68,10 @@ Most mobile PDF apps bury simple tasks behind subscriptions, trackers, cloud upl
 - **Watermark:** Add or remove watermark from PDF files.
 - **Lock & Unlock:** Encrypt any PDF file with password or remove encryption from a PDF file(requires   password first).
 - **Multi pages per sheet:** Add multiple PDF pages into one sheet for a draft.
+- **Fill & Sign:** Create signature, add text, date, marks(✓, ✗, •, ○).
+- **Redact PDF:** Permanently black out any part of a PDF file.
+- **OCR:** Extract text from a PDF file. Currently supports English and Bangla language. Thanks to [Tesseract](https://github.com/tesseract-ocr/tesseract).
+- **Searchable PDF:** Add hidden OCR layout underneath each scanned page so the scan looks identical while becoming searchable and copyable.
 
 ### Distraction-Free Books Sanctuary
 - **Dedicated Books tab:** A quiet reading space strictly for **EPUB** and **PDF** books—completely free of PDF editing tools and clutter.
