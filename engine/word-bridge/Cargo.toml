@@ -8,6 +8,8 @@ name = "leafpress_word"
 crate-type = ["cdylib"]
 
 [dependencies]
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 jni = "0.21"
 lopdf = { version = "0.48", default-features = false }
 pulldown-cmark = { version = "0.12.2", default-features = false }

@@ -1,3 +1,5 @@
+mod pdf_compress;
+
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::{jint, jstring};
@@ -631,9 +633,11 @@ pub extern "system" fn Java_com_leafpress_app_engine_PdfNativeBridge_nativeCompr
     let result: Result<(), String> = (|| {
         let input = read_jstring(&mut env, &input_path)?;
         let output = read_jstring(&mut env, &output_path)?;
-
-        std::panic::catch_unwind(AssertUnwindSafe(|| compress_pdf(&input, &output)))
-            .map_err(|_| "native panic compressing PDF".to_string())?
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            pdf_compress::compress_pdf_smart(&input, &output, 1400, 62)
+        }))
+        .map_err(|_| "Native PDF compression panicked".to_string())??;
+        Ok(())
     })();
 
     let message = result.err().unwrap_or_default();
