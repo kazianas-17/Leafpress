@@ -145,20 +145,25 @@ internal fun renderUnicodeTextToBitmap(
     bold: Boolean,
     targetBoxWidthPt: Float,
     fontSizePt: Float,
-    scaleFactor: Float = 4f
+    scaleFactor: Float = 4f,
+    customTypeface: Typeface? = null
 ): Bitmap {
     val clean = text.ifEmpty { " " }
+    val baseTf = customTypeface ?: Typeface.DEFAULT
     val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
-        typeface = Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        typeface = if (customTypeface != null) {
+            Typeface.create(baseTf, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        } else {
+            Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        }
         textSize = fontSizePt.coerceIn(6f, 120f) * scaleFactor
         color = parseColorHexSafe(colorHex, AndroidColor.parseColor("#111827"))
     }
     val lines = clean.split('\n')
     val widestLine = lines.maxOfOrNull { paint.measureText(it) } ?: (40f * scaleFactor)
-    val minDesiredW = targetBoxWidthPt * scaleFactor
     val padX = (4f * scaleFactor).roundToInt()
     val padY = (3f * scaleFactor).roundToInt()
-    val layoutWidth = ceil(max(widestLine, minDesiredW * 0.6f)).toInt().coerceIn(24, 2200)
+    val layoutWidth = ceil(widestLine).toInt().coerceIn(16, 2200)
 
     val layout = StaticLayout.Builder
         .obtain(clean, 0, clean.length, paint, layoutWidth)
@@ -176,6 +181,119 @@ internal fun renderUnicodeTextToBitmap(
     layout.draw(canvas)
     canvas.restore()
     return bitmap
+}
+
+/**
+ * Measures the exact normalized (`0f..1f`) bounding box of a Text/Date element on a PDF page
+ * using Android [TextPaint] + [StaticLayout] matching [renderUnicodeTextToBitmap] 1:1.
+ */
+internal fun measureTextElementSizeNormalized(
+    text: String,
+    bold: Boolean,
+    fontSizePt: Float,
+    pageWPt: Float,
+    pageHPt: Float,
+    customTypeface: Typeface? = null
+): Pair<Float, Float> {
+    val clean = text.ifEmpty { " " }
+    val safePageW = pageWPt.coerceAtLeast(1f)
+    val safePageH = pageHPt.coerceAtLeast(1f)
+    val scale = 2f
+    val baseTf = customTypeface ?: Typeface.DEFAULT
+    val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = if (customTypeface != null) {
+            Typeface.create(baseTf, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        } else {
+            Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        }
+        textSize = fontSizePt.coerceIn(6f, 120f) * scale
+    }
+    val lines = clean.split('\n')
+    val widestLinePx = lines.maxOfOrNull { paint.measureText(it) } ?: (20f * scale)
+    val layoutWidthPx = ceil(widestLinePx).toInt().coerceIn(8, 8000)
+    val layout = StaticLayout.Builder
+        .obtain(clean, 0, clean.length, paint, layoutWidthPx)
+        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setIncludePad(true)
+        .build()
+
+    val padXPt = 4f
+    val padYPt = 3f
+    val widthPt = (layoutWidthPx / scale) + padXPt * 2f
+    val heightPt = (layout.height / scale) + padYPt * 2f
+
+    val wNorm = (widthPt / safePageW).coerceIn(0.02f, 0.98f)
+    val hNorm = (heightPt / safePageH).coerceIn(0.015f, 0.98f)
+    return wNorm to hNorm
+}
+
+internal enum class BoxHandle {
+    TOP_LEFT,
+    TOP_CENTER,
+    TOP_RIGHT,
+    MIDDLE_LEFT,
+    MIDDLE_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_CENTER,
+    BOTTOM_RIGHT
+}
+
+internal val CORNER_HANDLES = listOf(
+    BoxHandle.TOP_LEFT,
+    BoxHandle.TOP_RIGHT,
+    BoxHandle.BOTTOM_LEFT,
+    BoxHandle.BOTTOM_RIGHT
+)
+
+internal fun BoxHandle.positionIn(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float
+): Offset {
+    val midX = (left + right) * 0.5f
+    val midY = (top + bottom) * 0.5f
+    return when (this) {
+        BoxHandle.TOP_LEFT -> Offset(left, top)
+        BoxHandle.TOP_CENTER -> Offset(midX, top)
+        BoxHandle.TOP_RIGHT -> Offset(right, top)
+        BoxHandle.MIDDLE_LEFT -> Offset(left, midY)
+        BoxHandle.MIDDLE_RIGHT -> Offset(right, midY)
+        BoxHandle.BOTTOM_LEFT -> Offset(left, bottom)
+        BoxHandle.BOTTOM_CENTER -> Offset(midX, bottom)
+        BoxHandle.BOTTOM_RIGHT -> Offset(right, bottom)
+    }
+}
+
+/**
+ * Returns the nearest [BoxHandle] whose center lies within [touchRadiusPx] of [touchPos].
+ * Uses a smart cap on tiny boxes so the user can always both resize handles and drag the body.
+ */
+internal fun hitTestBoxHandle(
+    touchPos: Offset,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    handles: List<BoxHandle>,
+    touchRadiusPx: Float
+): BoxHandle? {
+    val boxMinDim = min(right - left, bottom - top).coerceAtLeast(1f)
+    val effectiveRadius = min(touchRadiusPx, max(touchRadiusPx * 0.52f, boxMinDim * 0.45f))
+    val maxDistSq = effectiveRadius * effectiveRadius
+    var bestHandle: BoxHandle? = null
+    var bestDistSq = Float.MAX_VALUE
+    for (h in handles) {
+        val pos = h.positionIn(left, top, right, bottom)
+        val dx = touchPos.x - pos.x
+        val dy = touchPos.y - pos.y
+        val distSq = dx * dx + dy * dy
+        if (distSq <= maxDistSq && distSq < bestDistSq) {
+            bestDistSq = distSq
+            bestHandle = h
+        }
+    }
+    return bestHandle
 }
 
 /**
@@ -226,4 +344,27 @@ internal fun computeFittedPageRect(
     val left = (viewW - fitW) * 0.5f
     val top = (viewH - fitH) * 0.5f
     return Triple(left, top, fitW to fitH)
+}
+
+/**
+ * Converts a pointer position in untransformed viewport pixels into unscaled page-local pixels
+ * accounting for the page's centered fit rectangle, [zoom], and [pan].
+ */
+internal fun screenToPageLocal(
+    screenPos: Offset,
+    viewW: Float,
+    viewH: Float,
+    pageW: Float,
+    pageH: Float,
+    zoom: Float,
+    pan: Offset
+): Offset {
+    val safeZoom = zoom.coerceAtLeast(1f)
+    val pageLeftInView = (viewW - pageW) * 0.5f
+    val pageTopInView = (viewH - pageH) * 0.5f
+    val cx = viewW * 0.5f
+    val cy = viewH * 0.5f
+    val unscaledX = cx + (screenPos.x - pan.x - cx) / safeZoom
+    val unscaledY = cy + (screenPos.y - pan.y - cy) / safeZoom
+    return Offset(unscaledX - pageLeftInView, unscaledY - pageTopInView)
 }

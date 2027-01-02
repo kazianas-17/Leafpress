@@ -19,15 +19,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,7 +48,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Draw
-import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Tune
@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,6 +120,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -147,7 +149,16 @@ private val REDACT_LABELS = listOf(
     "CONFIDENTIAL" to "CONFIDENTIAL"
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class RedactGestureMode {
+    NONE,
+    RESIZE,
+    MOVE,
+    DRAW,
+    EMPTY_OR_PAN,
+    PINCH_TRANSFORM
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TrueRedactScreen(
     uriString: String,
@@ -504,6 +515,7 @@ fun TrueRedactScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(
@@ -512,9 +524,12 @@ fun TrueRedactScreen(
                         ) {
                             if (pageCount > 0) {
                                 Text(
-                                    text = "Page ${currentPageIndex + 1} / $pageCount",
+                                    text = "${currentPageIndex + 1}/$pageCount",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             if (redactionBoxes.isNotEmpty()) {
@@ -526,7 +541,9 @@ fun TrueRedactScreen(
                                         text = "${redactionBoxes.size} mark${if (redactionBoxes.size == 1) "" else "s"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }
@@ -555,57 +572,27 @@ fun TrueRedactScreen(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
                         ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .padding(end = 8.dp)
-                            .height(40.dp)
                             .testTag("redact_apply_button")
                     ) {
-                        Text("Apply", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Apply",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
 
-            // Interactive PDF Viewport
+            // Interactive PDF Viewport with ONE unified untransformed gesture overlay (zero jitter, zero nested drags)
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f))
-                    // Two-finger pinch/pan always works; 1-finger pan works in Pan/Zoom mode
-                    .pointerInput(isDrawMode) {
-                        if (!isDrawMode) {
-                            detectTransformGestures { _, panChange, zoomChange, _ ->
-                                val newZoom = (zoom * zoomChange).coerceIn(1f, 3.5f)
-                                val maxPanX = (size.width * (newZoom - 1f)) * 0.6f
-                                val maxPanY = (size.height * (newZoom - 1f)) * 0.6f
-                                zoom = newZoom
-                                pan = Offset(
-                                    x = (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                    y = (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-                                )
-                            }
-                        } else {
-                            awaitEachGesture {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    if (event.changes.count { it.pressed } >= 2) {
-                                        val zChange = event.calculateZoom()
-                                        val pChange = event.calculatePan()
-                                        val newZoom = (zoom * zChange).coerceIn(1f, 3.5f)
-                                        val maxPanX = (size.width * (newZoom - 1f)) * 0.6f
-                                        val maxPanY = (size.height * (newZoom - 1f)) * 0.6f
-                                        zoom = newZoom
-                                        pan = Offset(
-                                            x = (pan.x + pChange.x).coerceIn(-maxPanX, maxPanX),
-                                            y = (pan.y + pChange.y).coerceIn(-maxPanY, maxPanY)
-                                        )
-                                        event.changes.forEach { it.consume() }
-                                    }
-                                    if (event.changes.none { it.pressed }) break
-                                }
-                            }
-                        }
-                    }
             ) {
                 when {
                     isLoading -> {
@@ -633,6 +620,14 @@ fun TrueRedactScreen(
                         val pageWDp = with(density) { pageWPx.toDp() }
                         val pageHDp = with(density) { pageHPx.toDp() }
 
+                        val latestPageBoxes by rememberUpdatedState(currentPageBoxes)
+                        val latestAllBoxes by rememberUpdatedState(redactionBoxes)
+                        val latestSelectedId by rememberUpdatedState(selectedBoxId)
+                        val latestIsDrawMode by rememberUpdatedState(isDrawMode)
+                        val latestZoom by rememberUpdatedState(zoom)
+                        val latestPan by rememberUpdatedState(pan)
+
+                        // Transformed PDF page & pure visual overlays (no nested pointerInput handlers)
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -645,53 +640,6 @@ fun TrueRedactScreen(
                                 }
                                 .background(Color.White)
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                .pointerInput(isDrawMode, pageWPx, pageHPx, currentPageIndex) {
-                                    detectTapGestures { selectedBoxId = null }
-                                }
-                                .pointerInput(isDrawMode, pageWPx, pageHPx, currentPageIndex) {
-                                    if (isDrawMode) {
-                                        detectDragGestures(
-                                            onDragStart = { start ->
-                                                selectedBoxId = null
-                                                val norm = Offset(
-                                                    (start.x / pageWPx).coerceIn(0f, 1f),
-                                                    (start.y / pageHPx).coerceIn(0f, 1f)
-                                                )
-                                                dragStartNorm = norm
-                                                dragCurrentNorm = norm
-                                            },
-                                            onDrag = { change, _ ->
-                                                change.consume()
-                                                val norm = Offset(
-                                                    (change.position.x / pageWPx).coerceIn(0f, 1f),
-                                                    (change.position.y / pageHPx).coerceIn(0f, 1f)
-                                                )
-                                                dragCurrentNorm = norm
-                                            },
-                                            onDragEnd = {
-                                                val s = dragStartNorm
-                                                val e = dragCurrentNorm
-                                                if (s != null && e != null && abs(e.x - s.x) > 0.015f && abs(e.y - s.y) > 0.012f) {
-                                                    val box = RedactionBox(
-                                                        pageIndex = currentPageIndex,
-                                                        left = min(s.x, e.x),
-                                                        top = min(s.y, e.y),
-                                                        right = max(s.x, e.x),
-                                                        bottom = max(s.y, e.y)
-                                                    )
-                                                    redactionBoxes = redactionBoxes + box
-                                                    selectedBoxId = box.id
-                                                }
-                                                dragStartNorm = null
-                                                dragCurrentNorm = null
-                                            },
-                                            onDragCancel = {
-                                                dragStartNorm = null
-                                                dragCurrentNorm = null
-                                            }
-                                        )
-                                    }
-                                }
                         ) {
                             Image(
                                 bitmap = currentPageBitmap!!,
@@ -700,11 +648,57 @@ fun TrueRedactScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Draft rectangle preview while dragging
-                            val dStart = dragStartNorm
-                            val dCurr = dragCurrentNorm
-                            if (dStart != null && dCurr != null) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val invZ = 1f / zoom.coerceAtLeast(1f)
+                                val dashEffect = PathEffect.dashPathEffect(
+                                    floatArrayOf(8f * invZ, 6f * invZ),
+                                    0f
+                                )
+                                val draftDashEffect = PathEffect.dashPathEffect(
+                                    floatArrayOf(10f * invZ, 6f * invZ),
+                                    0f
+                                )
+
+                                // Existing unapplied redaction boxes
+                                for (box in currentPageBoxes) {
+                                    val isSelected = box.id == selectedBoxId
+                                    val l = box.left * size.width
+                                    val t = box.top * size.height
+                                    val r = box.right * size.width
+                                    val b = box.bottom * size.height
+                                    val w = (r - l).coerceAtLeast(1f)
+                                    val h = (b - t).coerceAtLeast(1f)
+
+                                    drawRect(
+                                        color = Color(0x70111827),
+                                        topLeft = Offset(l, t),
+                                        size = Size(w, h)
+                                    )
+                                    drawRect(
+                                        color = if (isSelected) Color(0xFFDC2626) else Color(0xFFF97316),
+                                        topLeft = Offset(l, t),
+                                        size = Size(w, h),
+                                        style = Stroke(
+                                            width = (if (isSelected) 2.2.dp else 1.5.dp).toPx() * invZ,
+                                            pathEffect = dashEffect
+                                        )
+                                    )
+
+                                    if (isSelected) {
+                                        val dotRadius = 6.dp.toPx() * invZ
+                                        val borderW = 1.8.dp.toPx() * invZ
+                                        for (handle in BoxHandle.entries) {
+                                            val pt = handle.positionIn(l, t, r, b)
+                                            drawCircle(color = Color.White, radius = dotRadius + borderW, center = pt)
+                                            drawCircle(color = Color(0xFFDC2626), radius = dotRadius, center = pt)
+                                        }
+                                    }
+                                }
+
+                                // Draft rectangle preview while drawing
+                                val dStart = dragStartNorm
+                                val dCurr = dragCurrentNorm
+                                if (dStart != null && dCurr != null) {
                                     val l = min(dStart.x, dCurr.x) * size.width
                                     val t = min(dStart.y, dCurr.y) * size.height
                                     val w = abs(dCurr.x - dStart.x) * size.width
@@ -719,80 +713,357 @@ fun TrueRedactScreen(
                                         topLeft = Offset(l, t),
                                         size = Size(w, h),
                                         style = Stroke(
-                                            width = 2.dp.toPx(),
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+                                            width = 2.dp.toPx() * invZ,
+                                            pathEffect = draftDashEffect
                                         )
                                     )
                                 }
                             }
+                        }
 
-                            // Existing unapplied redaction boxes (translucent dark tint + dashed crimson border)
-                            for (box in currentPageBoxes) {
-                                val isSelected = box.id == selectedBoxId
-                                val xPx = box.left * pageWPx
-                                val yPx = box.top * pageHPx
-                                val wPx = max(box.width * pageWPx, 12f)
-                                val hPx = max(box.height * pageHPx, 12f)
-                                val wDp = with(density) { wPx.toDp() }
-                                val hDp = with(density) { hPx.toDp() }
+                        // Single fixed untransformed gesture overlay covering the viewport
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(pageWPx, pageHPx, currentPageIndex, viewW, viewH) {
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    val handleScreenRadiusPx = with(density) { 44.dp.toPx() }
+                                    val minBoxScreenPx = with(density) { 16.dp.toPx() }
+                                    val minDrawScreenPx = with(density) { 14.dp.toPx() }
+                                    val bodyPadScreenPx = with(density) { 6.dp.toPx() }
 
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
-                                        .size(wDp, hDp)
-                                        .pointerInput(box.id) {
-                                            detectTapGestures { selectedBoxId = box.id }
-                                        }
-                                ) {
-                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                        drawRect(
-                                            color = Color(0x70111827),
-                                            topLeft = Offset.Zero,
-                                            size = size
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val downScreen = down.position
+                                        val startZoom = latestZoom.coerceAtLeast(1f)
+                                        val startPan = latestPan
+                                        val downLocal = screenToPageLocal(
+                                            screenPos = downScreen,
+                                            viewW = viewW,
+                                            viewH = viewH,
+                                            pageW = pageWPx,
+                                            pageH = pageHPx,
+                                            zoom = startZoom,
+                                            pan = startPan
                                         )
-                                        drawRect(
-                                            color = if (isSelected) Color(0xFFDC2626) else Color(0xFFF97316),
-                                            topLeft = Offset.Zero,
-                                            size = size,
-                                            style = Stroke(
-                                                width = if (isSelected) 2.2.dp.toPx() else 1.5.dp.toPx(),
-                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                        val pageBoxes = latestPageBoxes
+                                        val selBox = pageBoxes.firstOrNull { it.id == latestSelectedId }
+                                        val handleRadiusPagePx = handleScreenRadiusPx / startZoom
+
+                                        var mode = RedactGestureMode.NONE
+                                        var targetId: String? = null
+                                        var activeHandle: BoxHandle? = null
+                                        var originBox: RedactionBox? = null
+                                        var movedBeyondSlop = false
+                                        var lastScreenPos = downScreen
+
+                                        // Priority 1: Selected box's 8 resize handles (44.dp screen radius)
+                                        if (selBox != null) {
+                                            val l = selBox.left * pageWPx
+                                            val t = selBox.top * pageHPx
+                                            val r = selBox.right * pageWPx
+                                            val b = selBox.bottom * pageHPx
+                                            val hitHandle = hitTestBoxHandle(
+                                                touchPos = downLocal,
+                                                left = l,
+                                                top = t,
+                                                right = r,
+                                                bottom = b,
+                                                handles = BoxHandle.entries,
+                                                touchRadiusPx = handleRadiusPagePx
                                             )
-                                        )
-                                    }
+                                            if (hitHandle != null) {
+                                                mode = RedactGestureMode.RESIZE
+                                                targetId = selBox.id
+                                                activeHandle = hitHandle
+                                                originBox = selBox
+                                            }
+                                        }
 
-                                    if (isSelected) {
-                                        // Bottom-right resize handle
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .offset(x = 12.dp, y = 12.dp)
-                                                .size(26.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFDC2626))
-                                                .border(2.dp, Color.White, CircleShape)
-                                                .pointerInput(box.id, pageWPx, pageHPx) {
-                                                    detectDragGestures { change, drag ->
-                                                        change.consume()
-                                                        redactionBoxes = redactionBoxes.map { b ->
-                                                            if (b.id == box.id) {
-                                                                b.copy(
-                                                                    right = (b.right + drag.x / pageWPx).coerceIn(b.left + 0.02f, 1f),
-                                                                    bottom = (b.bottom + drag.y / pageHPx).coerceIn(b.top + 0.015f, 1f)
+                                        // Priority 2: Body of any existing box (top-most first) -> select & move, NEVER draw new
+                                        if (mode == RedactGestureMode.NONE) {
+                                            val padLocal = bodyPadScreenPx / startZoom
+                                            val hitBox = pageBoxes.asReversed().firstOrNull { box ->
+                                                val l = box.left * pageWPx - padLocal
+                                                val t = box.top * pageHPx - padLocal
+                                                val r = box.right * pageWPx + padLocal
+                                                val b = box.bottom * pageHPx + padLocal
+                                                downLocal.x in l..r && downLocal.y in t..b
+                                            }
+                                            if (hitBox != null) {
+                                                selectedBoxId = hitBox.id
+                                                mode = RedactGestureMode.MOVE
+                                                targetId = hitBox.id
+                                                originBox = hitBox
+                                            }
+                                        }
+
+                                        // Priority 3: Empty space -> Draw (if Draw mode & inside page) or deselect/Pan
+                                        if (mode == RedactGestureMode.NONE) {
+                                            val insidePage = downLocal.x in 0f..pageWPx && downLocal.y in 0f..pageHPx
+                                            mode = if (latestIsDrawMode && insidePage) {
+                                                RedactGestureMode.DRAW
+                                            } else {
+                                                RedactGestureMode.EMPTY_OR_PAN
+                                            }
+                                        }
+
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.isEmpty()) {
+                                                when (mode) {
+                                                    RedactGestureMode.DRAW -> {
+                                                        val s = dragStartNorm
+                                                        val e = dragCurrentNorm
+                                                        if (movedBeyondSlop && s != null && e != null) {
+                                                            val wScreen = abs(e.x - s.x) * pageWPx * latestZoom
+                                                            val hScreen = abs(e.y - s.y) * pageHPx * latestZoom
+                                                            if (wScreen >= minDrawScreenPx && hScreen >= minDrawScreenPx) {
+                                                                val newBox = RedactionBox(
+                                                                    pageIndex = currentPageIndex,
+                                                                    left = min(s.x, e.x),
+                                                                    top = min(s.y, e.y),
+                                                                    right = max(s.x, e.x),
+                                                                    bottom = max(s.y, e.y)
                                                                 )
-                                                            } else b
+                                                                redactionBoxes = latestAllBoxes + newBox
+                                                                selectedBoxId = newBox.id
+                                                            }
+                                                        } else if (!movedBeyondSlop) {
+                                                            selectedBoxId = null
+                                                        }
+                                                        dragStartNorm = null
+                                                        dragCurrentNorm = null
+                                                    }
+                                                    RedactGestureMode.EMPTY_OR_PAN -> {
+                                                        if (!movedBeyondSlop) {
+                                                            selectedBoxId = null
                                                         }
                                                     }
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.OpenWith,
-                                                contentDescription = "Resize redaction box",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(13.dp)
+                                                    else -> Unit
+                                                }
+                                                break
+                                            }
+
+                                            // Multi-touch pinch-zoom / pan always works and cancels any draft
+                                            if (pressed.size >= 2) {
+                                                if (mode == RedactGestureMode.DRAW) {
+                                                    dragStartNorm = null
+                                                    dragCurrentNorm = null
+                                                }
+                                                mode = RedactGestureMode.PINCH_TRANSFORM
+                                                movedBeyondSlop = true
+                                                val zChange = event.calculateZoom()
+                                                val pChange = event.calculatePan()
+                                                val newZoom = (latestZoom * zChange).coerceIn(1f, 3.5f)
+                                                val maxPanX = (viewW * (newZoom - 1f)) * 0.6f
+                                                val maxPanY = (viewH * (newZoom - 1f)) * 0.6f
+                                                zoom = newZoom
+                                                pan = Offset(
+                                                    x = (latestPan.x + pChange.x).coerceIn(-maxPanX, maxPanX),
+                                                    y = (latestPan.y + pChange.y).coerceIn(-maxPanY, maxPanY)
+                                                )
+                                                event.changes.forEach { it.consume() }
+                                                continue
+                                            }
+
+                                            val ch = pressed.first()
+                                            val curScreen = ch.position
+                                            val totalScreenDx = curScreen.x - downScreen.x
+                                            val totalScreenDy = curScreen.y - downScreen.y
+                                            if (!movedBeyondSlop && hypot(totalScreenDx, totalScreenDy) > touchSlop) {
+                                                movedBeyondSlop = true
+                                                if (mode == RedactGestureMode.DRAW) {
+                                                    selectedBoxId = null
+                                                    val startNorm = Offset(
+                                                        (downLocal.x / pageWPx).coerceIn(0f, 1f),
+                                                        (downLocal.y / pageHPx).coerceIn(0f, 1f)
+                                                    )
+                                                    dragStartNorm = startNorm
+                                                    dragCurrentNorm = startNorm
+                                                }
+                                            }
+                                            if (!movedBeyondSlop) {
+                                                lastScreenPos = curScreen
+                                                continue
+                                            }
+
+                                            val curLocal = screenToPageLocal(
+                                                screenPos = curScreen,
+                                                viewW = viewW,
+                                                viewH = viewH,
+                                                pageW = pageWPx,
+                                                pageH = pageHPx,
+                                                zoom = latestZoom,
+                                                pan = latestPan
                                             )
+
+                                            when (mode) {
+                                                RedactGestureMode.MOVE -> {
+                                                    val orig = originBox ?: continue
+                                                    val dxNorm = (curLocal.x - downLocal.x) / pageWPx
+                                                    val dyNorm = (curLocal.y - downLocal.y) / pageHPx
+                                                    val bw = orig.width
+                                                    val bh = orig.height
+                                                    val newL = (orig.left + dxNorm).coerceIn(0f, (1f - bw).coerceAtLeast(0f))
+                                                    val newT = (orig.top + dyNorm).coerceIn(0f, (1f - bh).coerceAtLeast(0f))
+                                                    redactionBoxes = latestAllBoxes.map { b ->
+                                                        if (b.id == targetId) {
+                                                            b.copy(left = newL, top = newT, right = newL + bw, bottom = newT + bh)
+                                                        } else b
+                                                    }
+                                                    ch.consume()
+                                                }
+                                                RedactGestureMode.RESIZE -> {
+                                                    val orig = originBox ?: continue
+                                                    val hKind = activeHandle ?: continue
+                                                    val curZoom = latestZoom.coerceAtLeast(1f)
+                                                    val minWNorm = ((minBoxScreenPx / curZoom) / pageWPx).coerceIn(0.02f, 0.5f)
+                                                    val minHNorm = ((minBoxScreenPx / curZoom) / pageHPx).coerceIn(0.015f, 0.5f)
+                                                    val dxNorm = (curLocal.x - downLocal.x) / pageWPx
+                                                    val dyNorm = (curLocal.y - downLocal.y) / pageHPx
+
+                                                    var newL = orig.left
+                                                    var newT = orig.top
+                                                    var newR = orig.right
+                                                    var newB = orig.bottom
+
+                                                    when (hKind) {
+                                                        BoxHandle.TOP_LEFT -> {
+                                                            newL = (orig.left + dxNorm).coerceIn(0f, (orig.right - minWNorm).coerceAtLeast(0f))
+                                                            newT = (orig.top + dyNorm).coerceIn(0f, (orig.bottom - minHNorm).coerceAtLeast(0f))
+                                                        }
+                                                        BoxHandle.TOP_CENTER -> {
+                                                            newT = (orig.top + dyNorm).coerceIn(0f, (orig.bottom - minHNorm).coerceAtLeast(0f))
+                                                        }
+                                                        BoxHandle.TOP_RIGHT -> {
+                                                            newR = (orig.right + dxNorm).coerceIn((orig.left + minWNorm).coerceAtMost(1f), 1f)
+                                                            newT = (orig.top + dyNorm).coerceIn(0f, (orig.bottom - minHNorm).coerceAtLeast(0f))
+                                                        }
+                                                        BoxHandle.MIDDLE_LEFT -> {
+                                                            newL = (orig.left + dxNorm).coerceIn(0f, (orig.right - minWNorm).coerceAtLeast(0f))
+                                                        }
+                                                        BoxHandle.MIDDLE_RIGHT -> {
+                                                            newR = (orig.right + dxNorm).coerceIn((orig.left + minWNorm).coerceAtMost(1f), 1f)
+                                                        }
+                                                        BoxHandle.BOTTOM_LEFT -> {
+                                                            newL = (orig.left + dxNorm).coerceIn(0f, (orig.right - minWNorm).coerceAtLeast(0f))
+                                                            newB = (orig.bottom + dyNorm).coerceIn((orig.top + minHNorm).coerceAtMost(1f), 1f)
+                                                        }
+                                                        BoxHandle.BOTTOM_CENTER -> {
+                                                            newB = (orig.bottom + dyNorm).coerceIn((orig.top + minHNorm).coerceAtMost(1f), 1f)
+                                                        }
+                                                        BoxHandle.BOTTOM_RIGHT -> {
+                                                            newR = (orig.right + dxNorm).coerceIn((orig.left + minWNorm).coerceAtMost(1f), 1f)
+                                                            newB = (orig.bottom + dyNorm).coerceIn((orig.top + minHNorm).coerceAtMost(1f), 1f)
+                                                        }
+                                                    }
+
+                                                    redactionBoxes = latestAllBoxes.map { b ->
+                                                        if (b.id == targetId) {
+                                                            b.copy(left = newL, top = newT, right = newR, bottom = newB)
+                                                        } else b
+                                                    }
+                                                    ch.consume()
+                                                }
+                                                RedactGestureMode.DRAW -> {
+                                                    dragCurrentNorm = Offset(
+                                                        (curLocal.x / pageWPx).coerceIn(0f, 1f),
+                                                        (curLocal.y / pageHPx).coerceIn(0f, 1f)
+                                                    )
+                                                    ch.consume()
+                                                }
+                                                RedactGestureMode.EMPTY_OR_PAN -> {
+                                                    if (latestZoom > 1.01f) {
+                                                        val maxPanX = (viewW * (latestZoom - 1f)) * 0.6f
+                                                        val maxPanY = (viewH * (latestZoom - 1f)) * 0.6f
+                                                        val stepX = curScreen.x - lastScreenPos.x
+                                                        val stepY = curScreen.y - lastScreenPos.y
+                                                        pan = Offset(
+                                                            x = (latestPan.x + stepX).coerceIn(-maxPanX, maxPanX),
+                                                            y = (latestPan.y + stepY).coerceIn(-maxPanY, maxPanY)
+                                                        )
+                                                        ch.consume()
+                                                    }
+                                                }
+                                                else -> Unit
+                                            }
+                                            lastScreenPos = curScreen
                                         }
+                                    }
+                                }
+                        )
+
+                        // Contextual floating action pill anchored above (or below if near top edge, clamped inside viewport)
+                        val selOnPage = currentPageBoxes.firstOrNull { it.id == selectedBoxId }
+                        if (selOnPage != null && dragStartNorm == null) {
+                            val pageLeftInView = (viewW - pageWPx) * 0.5f
+                            val pageTopInView = (viewH - pageHPx) * 0.5f
+                            val pageCenterX = viewW * 0.5f
+                            val pageCenterY = viewH * 0.5f
+
+                            val boxCenterLocalX = ((selOnPage.left + selOnPage.right) * 0.5f) * pageWPx
+                            val boxTopLocalY = selOnPage.top * pageHPx
+                            val boxBottomLocalY = selOnPage.bottom * pageHPx
+
+                            val boxCenterScreenX = pageCenterX + (pageLeftInView + boxCenterLocalX - pageCenterX) * zoom + pan.x
+                            val boxTopScreenY = pageCenterY + (pageTopInView + boxTopLocalY - pageCenterY) * zoom + pan.y
+                            val boxBottomScreenY = pageCenterY + (pageTopInView + boxBottomLocalY - pageCenterY) * zoom + pan.y
+
+                            val estPillW = with(density) { 212.dp.toPx() }
+                            val pillH = with(density) { 48.dp.toPx() }
+                            val gapPx = with(density) { 14.dp.toPx() }
+                            val edgePadPx = with(density) { 8.dp.toPx() }
+
+                            val pillX = (boxCenterScreenX - estPillW * 0.5f)
+                                .coerceIn(edgePadPx, (viewW - estPillW - edgePadPx).coerceAtLeast(edgePadPx))
+                            val preferredAboveY = boxTopScreenY - pillH - gapPx
+                            val pillY = if (preferredAboveY >= edgePadPx) {
+                                preferredAboveY
+                            } else {
+                                (boxBottomScreenY + gapPx).coerceIn(
+                                    edgePadPx,
+                                    (viewH - pillH - edgePadPx).coerceAtLeast(edgePadPx)
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shadowElevation = 6.dp,
+                                tonalElevation = 6.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .offset { IntOffset(pillX.roundToInt(), pillY.roundToInt()) }
+                                    .testTag("redact_selection_bar")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    TextButton(
+                                        onClick = { showOptionsSheet = true },
+                                        modifier = Modifier.testTag("redact_pill_style_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Style/Label", maxLines = 1, softWrap = false)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            redactionBoxes = redactionBoxes.filterNot { it.id == selOnPage.id }
+                                            selectedBoxId = null
+                                        },
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier.testTag("redact_delete_selected_chip")
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Delete", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -822,30 +1093,7 @@ fun TrueRedactScreen(
                 }
             }
 
-            // Quick delete chip when a box is selected
-            if (selectedBoxId != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    FilterChip(
-                        selected = true,
-                        onClick = {
-                            redactionBoxes = redactionBoxes.filterNot { it.id == selectedBoxId }
-                            selectedBoxId = null
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                        },
-                        label = { Text("Delete selected box") },
-                        modifier = Modifier.testTag("redact_delete_selected_chip")
-                    )
-                }
-            }
-
-            // Bottom mode toggle + Options bar
+            // Bottom mode toggle + Options bar (concise single-line labels)
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
@@ -859,14 +1107,17 @@ fun TrueRedactScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         FilterChip(
                             selected = isDrawMode,
                             onClick = { isDrawMode = true },
                             leadingIcon = {
                                 Icon(Icons.Rounded.Draw, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
-                            label = { Text("Draw Box") },
+                            label = { Text("Draw", maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("redact_mode_draw")
                         )
                         FilterChip(
@@ -875,17 +1126,18 @@ fun TrueRedactScreen(
                             leadingIcon = {
                                 Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
-                            label = { Text("Pan / Zoom") },
+                            label = { Text("Pan", maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("redact_mode_pan")
                         )
                     }
                     TextButton(
                         onClick = { showOptionsSheet = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.testTag("redact_options_button")
                     ) {
                         Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Options")
+                        Text("Options", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -911,7 +1163,10 @@ fun TrueRedactScreen(
                 // Fill color
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Fill Color", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         REDACT_FILL_SWATCHES.forEach { (hex, label) ->
                             val selected = fillColorHex.equals(hex, ignoreCase = true)
                             FilterChip(
@@ -926,7 +1181,7 @@ fun TrueRedactScreen(
                                             .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                                     )
                                 },
-                                label = { Text(label) },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag("redact_color_${label.lowercase()}")
                             )
                         }
@@ -936,12 +1191,15 @@ fun TrueRedactScreen(
                 // Overlay label
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Overlay Label", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         REDACT_LABELS.forEach { (value, label) ->
                             FilterChip(
                                 selected = overlayLabel == value,
                                 onClick = { overlayLabel = value },
-                                label = { Text(label, maxLines = 1) },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag("redact_label_${label.lowercase()}")
                             )
                         }

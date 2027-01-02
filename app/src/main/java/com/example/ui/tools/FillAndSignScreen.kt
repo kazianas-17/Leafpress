@@ -14,9 +14,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -127,7 +128,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private sealed class FillSignElementKind {
@@ -146,6 +153,7 @@ private data class FillSignElement(
     val h: Float,
     val colorHex: String,
     val strokeWidthPt: Float = 2.5f,
+    val fontSizePt: Float = 14f,
     val aspectRatio: Float = 2.5f,
     val keepAspect: Boolean = true,
     val kind: FillSignElementKind
@@ -171,6 +179,10 @@ fun FillAndSignScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
+    val banglaTypeface = remember(context) { loadBundledBanglaTypeface(context) }
+
+    fun typefaceFor(text: String): Typeface? =
+        if (text.any { it in '\u0980'..'\u09FF' }) banglaTypeface else null
 
     var sourceTempFile by remember { mutableStateOf<File?>(null) }
     var workingPdfFile by remember { mutableStateOf<File?>(null) }
@@ -351,34 +363,48 @@ fun FillAndSignScreen(
                 )
             }
             is ArmedFillTool.PlaceText -> {
-                val lines = tool.text.split('\n').size.coerceAtLeast(1)
-                val maxLen = tool.text.split('\n').maxOfOrNull { it.length } ?: 1
-                val w = (0.06f + maxLen * 0.017f).coerceIn(0.16f, 0.65f)
-                val h = (0.032f * lines).coerceIn(0.035f, 0.35f)
+                val fontPt = 16f
+                val (w, h) = measureTextElementSizeNormalized(
+                    text = tool.text,
+                    bold = tool.bold,
+                    fontSizePt = fontPt,
+                    pageWPt = pageW,
+                    pageHPt = pageH,
+                    customTypeface = typefaceFor(tool.text)
+                )
                 FillSignElement(
                     pageIndex = currentPageIndex,
-                    x = (nx - w * 0.5f).coerceIn(0f, 1f - w),
-                    y = (ny - h * 0.5f).coerceIn(0f, 1f - h),
+                    x = (nx - w * 0.5f).coerceIn(0f, (1f - w).coerceAtLeast(0f)),
+                    y = (ny - h * 0.5f).coerceIn(0f, (1f - h).coerceAtLeast(0f)),
                     w = w,
                     h = h,
                     colorHex = tool.colorHex,
-                    aspectRatio = (w * pageAspect) / h,
-                    keepAspect = false,
+                    fontSizePt = fontPt,
+                    aspectRatio = (w * pageAspect) / h.coerceAtLeast(0.001f),
+                    keepAspect = true,
                     kind = FillSignElementKind.Text(tool.text, tool.bold)
                 )
             }
             is ArmedFillTool.PlaceDate -> {
-                val w = (0.06f + tool.text.length * 0.016f).coerceIn(0.18f, 0.42f)
-                val h = 0.034f
+                val fontPt = 14f
+                val (w, h) = measureTextElementSizeNormalized(
+                    text = tool.text,
+                    bold = false,
+                    fontSizePt = fontPt,
+                    pageWPt = pageW,
+                    pageHPt = pageH,
+                    customTypeface = typefaceFor(tool.text)
+                )
                 FillSignElement(
                     pageIndex = currentPageIndex,
-                    x = (nx - w * 0.5f).coerceIn(0f, 1f - w),
-                    y = (ny - h * 0.5f).coerceIn(0f, 1f - h),
+                    x = (nx - w * 0.5f).coerceIn(0f, (1f - w).coerceAtLeast(0f)),
+                    y = (ny - h * 0.5f).coerceIn(0f, (1f - h).coerceAtLeast(0f)),
                     w = w,
                     h = h,
                     colorHex = tool.colorHex,
-                    aspectRatio = (w * pageAspect) / h,
-                    keepAspect = false,
+                    fontSizePt = fontPt,
+                    aspectRatio = (w * pageAspect) / h.coerceAtLeast(0.001f),
+                    keepAspect = true,
                     kind = FillSignElementKind.DateText(tool.text)
                 )
             }
@@ -387,8 +413,8 @@ fun FillAndSignScreen(
                 val h = (w * pageAspect).coerceIn(0.025f, 0.12f)
                 FillSignElement(
                     pageIndex = currentPageIndex,
-                    x = (nx - w * 0.5f).coerceIn(0f, 1f - w),
-                    y = (ny - h * 0.5f).coerceIn(0f, 1f - h),
+                    x = (nx - w * 0.5f).coerceIn(0f, (1f - w).coerceAtLeast(0f)),
+                    y = (ny - h * 0.5f).coerceIn(0f, (1f - h).coerceAtLeast(0f)),
                     w = w,
                     h = h,
                     colorHex = tool.colorHex,
@@ -465,7 +491,7 @@ fun FillAndSignScreen(
                             }
                             is FillSignElementKind.Text -> {
                                 val isSimpleAscii = !k.text.contains('\n') && k.text.all { it.code in 32..126 }
-                                val fontPt = (el.h * pH * 0.68f).coerceIn(7f, 72f)
+                                val fontPt = el.fontSizePt.coerceIn(8f, 72f)
                                 if (isSimpleAscii) {
                                     item.put("type", "text")
                                     item.put("text", k.text)
@@ -479,7 +505,8 @@ fun FillAndSignScreen(
                                         bold = k.bold,
                                         targetBoxWidthPt = el.w * pW,
                                         fontSizePt = fontPt,
-                                        scaleFactor = 4f
+                                        scaleFactor = 4f,
+                                        customTypeface = typefaceFor(k.text)
                                     )
                                     val rgba = File.createTempFile("txt_", ".rgba", tmpDir)
                                     tempRgbaFiles.add(rgba)
@@ -494,7 +521,7 @@ fun FillAndSignScreen(
                             }
                             is FillSignElementKind.DateText -> {
                                 val isSimpleAscii = !k.text.contains('\n') && k.text.all { it.code in 32..126 }
-                                val fontPt = (el.h * pH * 0.68f).coerceIn(7f, 48f)
+                                val fontPt = el.fontSizePt.coerceIn(8f, 72f)
                                 if (isSimpleAscii) {
                                     item.put("type", "text")
                                     item.put("text", k.text)
@@ -508,7 +535,8 @@ fun FillAndSignScreen(
                                         bold = false,
                                         targetBoxWidthPt = el.w * pW,
                                         fontSizePt = fontPt,
-                                        scaleFactor = 4f
+                                        scaleFactor = 4f,
+                                        customTypeface = typefaceFor(k.text)
                                     )
                                     val rgba = File.createTempFile("date_", ".rgba", tmpDir)
                                     tempRgbaFiles.add(rgba)
@@ -696,24 +724,12 @@ fun FillAndSignScreen(
                 }
             }
 
-            // Main Interactive PDF Canvas Viewport
+            // Main Interactive PDF Canvas Viewport with ONE fixed page-bounds gesture overlay
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f))
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, panChange, zoomChange, _ ->
-                            val newZoom = (zoom * zoomChange).coerceIn(1f, 3.5f)
-                            val maxPanX = (size.width * (newZoom - 1f)) * 0.6f
-                            val maxPanY = (size.height * (newZoom - 1f)) * 0.6f
-                            zoom = newZoom
-                            pan = Offset(
-                                x = (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                y = (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-                            )
-                        }
-                    }
             ) {
                 when {
                     isLoading -> {
@@ -740,7 +756,16 @@ fun FillAndSignScreen(
                         val pageHPx = fitSize.second
                         val pageWDp = with(density) { pageWPx.toDp() }
                         val pageHDp = with(density) { pageHPx.toDp() }
+                        val primaryColor = MaterialTheme.colorScheme.primary
+                        val latestElements by androidx.compose.runtime.rememberUpdatedState(pageElements)
+                        val latestAllElements by androidx.compose.runtime.rememberUpdatedState(elements)
+                        val latestSelectedId by androidx.compose.runtime.rememberUpdatedState(selectedElementId)
+                        val latestArmedTool by androidx.compose.runtime.rememberUpdatedState(armedTool)
+                        val latestZoom by androidx.compose.runtime.rememberUpdatedState(zoom)
+                        val latestPan by androidx.compose.runtime.rememberUpdatedState(pan)
+                        val latestPageSizePt by androidx.compose.runtime.rememberUpdatedState(currentPageSizePt)
 
+                        // Transformed PDF page & pure visual overlays (no nested gesture handlers)
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -753,18 +778,6 @@ fun FillAndSignScreen(
                                 }
                                 .background(Color.White)
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                .pointerInput(armedTool, pageWPx, pageHPx) {
-                                    detectTapGestures { tapOffset ->
-                                        val tool = armedTool
-                                        if (tool != null) {
-                                            val nx = (tapOffset.x / pageWPx).coerceIn(0f, 1f)
-                                            val ny = (tapOffset.y / pageHPx).coerceIn(0f, 1f)
-                                            placeElementAt(tool, nx, ny)
-                                        } else {
-                                            selectedElementId = null
-                                        }
-                                    }
-                                }
                         ) {
                             Image(
                                 bitmap = currentPageBitmap!!,
@@ -773,118 +786,434 @@ fun FillAndSignScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Render placed elements on current page
+                            // Pure visual rendering of all placed elements on the current page (no nested gesture handlers)
                             for (el in pageElements) {
-                                val isSelected = el.id == selectedElementId
-                                PlacedElementOverlay(
-                                    element = el,
-                                    pageWPx = pageWPx,
-                                    pageHPx = pageHPx,
-                                    pageAspect = pageAspect,
-                                    zoom = zoom,
-                                    isSelected = isSelected,
-                                    onSelect = { selectedElementId = el.id },
-                                    onDragStart = { pushUndoSnapshot() },
-                                    onMove = { dxNorm, dyNorm ->
-                                        elements = elements.map { item ->
-                                            if (item.id == el.id) {
-                                                item.copy(
-                                                    x = (item.x + dxNorm).coerceIn(0f, (1f - item.w).coerceAtLeast(0f)),
-                                                    y = (item.y + dyNorm).coerceIn(0f, (1f - item.h).coerceAtLeast(0f))
-                                                )
-                                            } else item
+                                val xPx = el.x * pageWPx
+                                val yPx = el.y * pageHPx
+                                val wPx = max(el.w * pageWPx, 10f)
+                                val hPx = max(el.h * pageHPx, 10f)
+                                val wDp = with(density) { wPx.toDp() }
+                                val hDp = with(density) { hPx.toDp() }
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
+                                        .size(wDp, hDp)
+                                ) {
+                                    FillSignElementVisual(
+                                        element = el,
+                                        pageHPx = pageHPx,
+                                        pageHPt = currentPageSizePt.second.coerceAtLeast(1f),
+                                        customTypeface = when (val k = el.kind) {
+                                            is FillSignElementKind.Text -> typefaceFor(k.text)
+                                            is FillSignElementKind.DateText -> typefaceFor(k.text)
+                                            else -> null
                                         }
-                                    },
-                                    onResizeStart = { pushUndoSnapshot() },
-                                    onResize = { dwNorm, dhNorm ->
-                                        elements = elements.map { item ->
-                                            if (item.id == el.id) {
-                                                val newW = (item.w + dwNorm).coerceIn(0.03f, 1f - item.x)
-                                                val newH = if (item.keepAspect) {
-                                                    ((newW * pageAspect) / item.aspectRatio.coerceIn(0.3f, 6f))
-                                                        .coerceIn(0.02f, 1f - item.y)
-                                                } else {
-                                                    (item.h + dhNorm).coerceIn(0.025f, 1f - item.y)
+                                    )
+                                }
+                            }
+
+                            // Selection dashed border + 4 corner handles (visual dots drawn cleanly at inverse zoom scale)
+                            val selOnPage = pageElements.firstOrNull { it.id == selectedElementId }
+                            if (selOnPage != null) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val l = selOnPage.x * size.width
+                                    val t = selOnPage.y * size.height
+                                    val w = selOnPage.w * size.width
+                                    val h = selOnPage.h * size.height
+                                    val r = l + w
+                                    val b = t + h
+                                    val invZ = 1f / zoom.coerceAtLeast(1f)
+                                    drawRect(
+                                        color = primaryColor,
+                                        topLeft = Offset(l, t),
+                                        size = Size(w, h),
+                                        style = Stroke(
+                                            width = 1.6.dp.toPx() * invZ,
+                                            pathEffect = PathEffect.dashPathEffect(
+                                                floatArrayOf(8f * invZ, 6f * invZ),
+                                                0f
+                                            )
+                                        )
+                                    )
+                                    val dotRadius = 6.5.dp.toPx() * invZ
+                                    val borderW = 2.dp.toPx() * invZ
+                                    for (corner in CORNER_HANDLES) {
+                                        val pt = corner.positionIn(l, t, r, b)
+                                        drawCircle(color = Color.White, radius = dotRadius + borderW, center = pt)
+                                        drawCircle(color = primaryColor, radius = dotRadius, center = pt)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Single fixed untransformed gesture overlay covering the viewport
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(pageWPx, pageHPx, currentPageIndex, viewW, viewH) {
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    val handleScreenRadiusPx = with(density) { 44.dp.toPx() }
+                                    val bodyPadScreenPx = with(density) { 8.dp.toPx() }
+
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val downScreen = down.position
+                                        val startZoom = latestZoom.coerceAtLeast(1f)
+                                        val startPan = latestPan
+                                        val downLocal = screenToPageLocal(
+                                            screenPos = downScreen,
+                                            viewW = viewW,
+                                            viewH = viewH,
+                                            pageW = pageWPx,
+                                            pageH = pageHPx,
+                                            zoom = startZoom,
+                                            pan = startPan
+                                        )
+                                        val handleRadiusPagePx = handleScreenRadiusPx / startZoom
+                                        val pageEls = latestElements
+                                        val selEl = pageEls.firstOrNull { it.id == latestSelectedId }
+
+                                        var mode = FillGestureMode.NONE
+                                        var targetId: String? = null
+                                        var activeHandle: BoxHandle? = null
+                                        var originEl: FillSignElement? = null
+                                        var anchorCorner = Offset.Zero
+                                        var initialAnchorDist = 1f
+                                        var undoPushed = false
+                                        var movedBeyondSlop = false
+                                        var lastScreenPos = downScreen
+
+                                        if (latestArmedTool == null) {
+                                            // Priority 1: Resize handles of the currently selected item
+                                            if (selEl != null) {
+                                                val l = selEl.x * pageWPx
+                                                val t = selEl.y * pageHPx
+                                                val r = (selEl.x + selEl.w) * pageWPx
+                                                val b = (selEl.y + selEl.h) * pageHPx
+                                                val hitHandle = hitTestBoxHandle(
+                                                    touchPos = downLocal,
+                                                    left = l,
+                                                    top = t,
+                                                    right = r,
+                                                    bottom = b,
+                                                    handles = CORNER_HANDLES,
+                                                    touchRadiusPx = handleRadiusPagePx
+                                                )
+                                                if (hitHandle != null) {
+                                                    mode = FillGestureMode.RESIZE
+                                                    targetId = selEl.id
+                                                    activeHandle = hitHandle
+                                                    originEl = selEl
+                                                    val opp = when (hitHandle) {
+                                                        BoxHandle.TOP_LEFT -> BoxHandle.BOTTOM_RIGHT
+                                                        BoxHandle.TOP_RIGHT -> BoxHandle.BOTTOM_LEFT
+                                                        BoxHandle.BOTTOM_LEFT -> BoxHandle.TOP_RIGHT
+                                                        else -> BoxHandle.TOP_LEFT
+                                                    }
+                                                    anchorCorner = opp.positionIn(l, t, r, b)
+                                                    val handlePos = hitHandle.positionIn(l, t, r, b)
+                                                    initialAnchorDist = max(
+                                                        hypot(handlePos.x - anchorCorner.x, handlePos.y - anchorCorner.y),
+                                                        12f
+                                                    )
                                                 }
-                                                item.copy(w = newW, h = newH)
-                                            } else item
+                                            }
+                                            // Priority 2: Body of any existing item (top-most first)
+                                            if (mode == FillGestureMode.NONE) {
+                                                val padPx = bodyPadScreenPx / startZoom
+                                                val hit = pageEls.asReversed().firstOrNull { el ->
+                                                    val l = el.x * pageWPx - padPx
+                                                    val t = el.y * pageHPx - padPx
+                                                    val r = (el.x + el.w) * pageWPx + padPx
+                                                    val b = (el.y + el.h) * pageHPx + padPx
+                                                    downLocal.x in l..r && downLocal.y in t..b
+                                                }
+                                                if (hit != null) {
+                                                    selectedElementId = hit.id
+                                                    mode = FillGestureMode.MOVE
+                                                    targetId = hit.id
+                                                    originEl = hit
+                                                }
+                                            }
+                                            // Priority 3: Empty space
+                                            if (mode == FillGestureMode.NONE) {
+                                                mode = FillGestureMode.EMPTY_OR_PAN
+                                            }
+                                        } else {
+                                            mode = FillGestureMode.ARMED_TAP
+                                        }
+
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.isEmpty()) {
+                                                if (!movedBeyondSlop) {
+                                                    when (mode) {
+                                                        FillGestureMode.ARMED_TAP -> {
+                                                            val tool = latestArmedTool
+                                                            val insidePage = downLocal.x in 0f..pageWPx && downLocal.y in 0f..pageHPx
+                                                            if (tool != null && insidePage) {
+                                                                val nx = (downLocal.x / pageWPx).coerceIn(0f, 1f)
+                                                                val ny = (downLocal.y / pageHPx).coerceIn(0f, 1f)
+                                                                placeElementAt(tool, nx, ny)
+                                                            }
+                                                        }
+                                                        FillGestureMode.EMPTY_OR_PAN -> {
+                                                            selectedElementId = null
+                                                        }
+                                                        else -> Unit
+                                                    }
+                                                }
+                                                break
+                                            }
+
+                                            // Multi-touch pinch-zoom / pan always takes over seamlessly
+                                            if (pressed.size >= 2) {
+                                                mode = FillGestureMode.PINCH_TRANSFORM
+                                                movedBeyondSlop = true
+                                                val zChange = event.calculateZoom()
+                                                val pChange = event.calculatePan()
+                                                val newZoom = (latestZoom * zChange).coerceIn(1f, 3.5f)
+                                                val maxPanX = (viewW * (newZoom - 1f)) * 0.6f
+                                                val maxPanY = (viewH * (newZoom - 1f)) * 0.6f
+                                                zoom = newZoom
+                                                pan = Offset(
+                                                    x = (latestPan.x + pChange.x).coerceIn(-maxPanX, maxPanX),
+                                                    y = (latestPan.y + pChange.y).coerceIn(-maxPanY, maxPanY)
+                                                )
+                                                event.changes.forEach { it.consume() }
+                                                continue
+                                            }
+
+                                            val ch = pressed.first()
+                                            val curScreen = ch.position
+                                            val totalScreenDx = curScreen.x - downScreen.x
+                                            val totalScreenDy = curScreen.y - downScreen.y
+                                            if (!movedBeyondSlop && hypot(totalScreenDx, totalScreenDy) > touchSlop) {
+                                                movedBeyondSlop = true
+                                            }
+                                            if (!movedBeyondSlop) {
+                                                lastScreenPos = curScreen
+                                                continue
+                                            }
+
+                                            val curLocal = screenToPageLocal(
+                                                screenPos = curScreen,
+                                                viewW = viewW,
+                                                viewH = viewH,
+                                                pageW = pageWPx,
+                                                pageH = pageHPx,
+                                                zoom = latestZoom,
+                                                pan = latestPan
+                                            )
+
+                                            when (mode) {
+                                                FillGestureMode.MOVE -> {
+                                                    val orig = originEl ?: continue
+                                                    if (!undoPushed) {
+                                                        pushUndoSnapshot(latestAllElements)
+                                                        undoPushed = true
+                                                    }
+                                                    val newX = (orig.x + (curLocal.x - downLocal.x) / pageWPx).coerceIn(0f, (1f - orig.w).coerceAtLeast(0f))
+                                                    val newY = (orig.y + (curLocal.y - downLocal.y) / pageHPx).coerceIn(0f, (1f - orig.h).coerceAtLeast(0f))
+                                                    elements = latestAllElements.map { item ->
+                                                        if (item.id == targetId) item.copy(x = newX, y = newY) else item
+                                                    }
+                                                    ch.consume()
+                                                }
+                                                FillGestureMode.RESIZE -> {
+                                                    val orig = originEl ?: continue
+                                                    val hKind = activeHandle ?: continue
+                                                    if (!undoPushed) {
+                                                        pushUndoSnapshot(latestAllElements)
+                                                        undoPushed = true
+                                                    }
+                                                    val curDist = max(
+                                                        hypot(curLocal.x - anchorCorner.x, curLocal.y - anchorCorner.y),
+                                                        12f
+                                                    )
+                                                    val scale = (curDist / initialAnchorDist).coerceIn(0.25f, 4.5f)
+                                                    val (pWPt, pHPt) = latestPageSizePt
+                                                    val isTextItem = orig.kind is FillSignElementKind.Text ||
+                                                        orig.kind is FillSignElementKind.DateText
+
+                                                    val (newW, newH, newFontPt) = if (isTextItem) {
+                                                        val txt = when (val k = orig.kind) {
+                                                            is FillSignElementKind.Text -> k.text
+                                                            is FillSignElementKind.DateText -> k.text
+                                                            else -> ""
+                                                        }
+                                                        val isBold = (orig.kind as? FillSignElementKind.Text)?.bold ?: false
+                                                        val scaledFontPt = (orig.fontSizePt * scale).coerceIn(8f, 72f)
+                                                        val (mw, mh) = measureTextElementSizeNormalized(
+                                                            text = txt,
+                                                            bold = isBold,
+                                                            fontSizePt = scaledFontPt,
+                                                            pageWPt = pWPt,
+                                                            pageHPt = pHPt,
+                                                            customTypeface = typefaceFor(txt)
+                                                        )
+                                                        Triple(mw, mh, scaledFontPt)
+                                                    } else {
+                                                        // Aspect-ratio-locked anchored resize for Signature & Mark
+                                                        val ar = orig.aspectRatio.coerceIn(0.35f, 6.5f)
+                                                        val pageAr = if (pHPt > 0f) pWPt / pHPt else 0.77f
+                                                        var nw = (orig.w * scale).coerceIn(0.03f, 0.96f)
+                                                        var nh = (nw * pageAr) / ar
+                                                        if (nh > 0.85f) {
+                                                            nh = 0.85f
+                                                            nw = (nh * ar) / pageAr
+                                                        }
+                                                        if (nh < 0.025f) {
+                                                            nh = 0.025f
+                                                            nw = (nh * ar) / pageAr
+                                                        }
+                                                        Triple(nw, nh, orig.fontSizePt)
+                                                    }
+
+                                                    val anchorNormX = anchorCorner.x / pageWPx
+                                                    val anchorNormY = anchorCorner.y / pageHPx
+                                                    val newX = when (hKind) {
+                                                        BoxHandle.TOP_LEFT, BoxHandle.BOTTOM_LEFT -> anchorNormX - newW
+                                                        else -> anchorNormX
+                                                    }.coerceIn(0f, (1f - newW).coerceAtLeast(0f))
+                                                    val newY = when (hKind) {
+                                                        BoxHandle.TOP_LEFT, BoxHandle.TOP_RIGHT -> anchorNormY - newH
+                                                        else -> anchorNormY
+                                                    }.coerceIn(0f, (1f - newH).coerceAtLeast(0f))
+
+                                                    elements = latestAllElements.map { item ->
+                                                        if (item.id == targetId) {
+                                                            item.copy(x = newX, y = newY, w = newW, h = newH, fontSizePt = newFontPt)
+                                                        } else item
+                                                    }
+                                                    ch.consume()
+                                                }
+                                                FillGestureMode.EMPTY_OR_PAN -> {
+                                                    if (latestZoom > 1.01f) {
+                                                        val maxPanX = (viewW * (latestZoom - 1f)) * 0.6f
+                                                        val maxPanY = (viewH * (latestZoom - 1f)) * 0.6f
+                                                        val stepX = curScreen.x - lastScreenPos.x
+                                                        val stepY = curScreen.y - lastScreenPos.y
+                                                        pan = Offset(
+                                                            x = (latestPan.x + stepX).coerceIn(-maxPanX, maxPanX),
+                                                            y = (latestPan.y + stepY).coerceIn(-maxPanY, maxPanY)
+                                                        )
+                                                        ch.consume()
+                                                    }
+                                                }
+                                                else -> Unit
+                                            }
+                                            lastScreenPos = curScreen
                                         }
                                     }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+                                }
+                        )
 
-            // Floating selection actions pill
-            if (selectedElement != null) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("fill_sign_selection_bar")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        val canEdit = selectedElement.kind is FillSignElementKind.Text ||
-                            selectedElement.kind is FillSignElementKind.DateText
-                        if (canEdit) {
-                            IconButton(
-                                onClick = {
-                                    editingElementId = selectedElement.id
-                                    showTextDialog = true
-                                },
-                                modifier = Modifier.testTag("fill_sign_edit_selected")
-                            ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "Edit text")
-                            }
-                        }
-                        IconButton(
-                            onClick = { showColorDialog = true },
-                            modifier = Modifier.testTag("fill_sign_color_selected")
-                        ) {
-                            Icon(
-                                Icons.Rounded.Palette,
-                                contentDescription = "Change color",
-                                tint = hexToComposeColor(selectedElement.colorHex)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                pushUndoSnapshot()
-                                val dup = selectedElement.copy(
-                                    id = UUID.randomUUID().toString(),
-                                    x = (selectedElement.x + 0.03f).coerceIn(0f, (1f - selectedElement.w).coerceAtLeast(0f)),
-                                    y = (selectedElement.y + 0.03f).coerceIn(0f, (1f - selectedElement.h).coerceAtLeast(0f))
+                        // Contextual floating action pill anchored above (or below) the selected item in viewport space
+                        val selOnPage = pageElements.firstOrNull { it.id == selectedElementId }
+                        if (selOnPage != null) {
+                            val pageLeftInView = (viewW - pageWPx) * 0.5f
+                            val pageTopInView = (viewH - pageHPx) * 0.5f
+                            val pageCenterX = viewW * 0.5f
+                            val pageCenterY = viewH * 0.5f
+
+                            val itemCenterLocalX = (selOnPage.x + selOnPage.w * 0.5f) * pageWPx
+                            val itemTopLocalY = selOnPage.y * pageHPx
+                            val itemBottomLocalY = (selOnPage.y + selOnPage.h) * pageHPx
+
+                            val itemCenterScreenX = pageCenterX + (pageLeftInView + itemCenterLocalX - pageCenterX) * zoom + pan.x
+                            val itemTopScreenY = pageCenterY + (pageTopInView + itemTopLocalY - pageCenterY) * zoom + pan.y
+                            val itemBottomScreenY = pageCenterY + (pageTopInView + itemBottomLocalY - pageCenterY) * zoom + pan.y
+
+                            val canEdit = selOnPage.kind is FillSignElementKind.Text ||
+                                selOnPage.kind is FillSignElementKind.DateText
+                            val estPillW = with(density) { (if (canEdit) 232.dp else 166.dp).toPx() }
+                            val pillH = with(density) { 44.dp.toPx() }
+                            val gapPx = with(density) { 14.dp.toPx() }
+                            val edgePadPx = with(density) { 8.dp.toPx() }
+
+                            val pillX = (itemCenterScreenX - estPillW * 0.5f)
+                                .coerceIn(edgePadPx, (viewW - estPillW - edgePadPx).coerceAtLeast(edgePadPx))
+                            val preferredAboveY = itemTopScreenY - pillH - gapPx
+                            val pillY = if (preferredAboveY >= edgePadPx) {
+                                preferredAboveY
+                            } else {
+                                (itemBottomScreenY + gapPx).coerceIn(
+                                    edgePadPx,
+                                    (viewH - pillH - edgePadPx).coerceAtLeast(edgePadPx)
                                 )
-                                elements = elements + dup
-                                selectedElementId = dup.id
-                            },
-                            modifier = Modifier.testTag("fill_sign_duplicate_selected")
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate")
-                        }
-                        IconButton(
-                            onClick = {
-                                pushUndoSnapshot()
-                                elements = elements.filterNot { it.id == selectedElement.id }
-                                selectedElementId = null
-                            },
-                            modifier = Modifier.testTag("fill_sign_delete_selected")
-                        ) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete",
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shadowElevation = 6.dp,
+                                tonalElevation = 6.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .offset { IntOffset(pillX.roundToInt(), pillY.roundToInt()) }
+                                    .testTag("fill_sign_selection_bar")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (canEdit) {
+                                        TextButton(
+                                            onClick = {
+                                                editingElementId = selOnPage.id
+                                                showTextDialog = true
+                                            },
+                                            modifier = Modifier
+                                                .height(40.dp)
+                                                .testTag("fill_sign_edit_selected")
+                                        ) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Edit", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            pushUndoSnapshot()
+                                            val dup = selOnPage.copy(
+                                                id = UUID.randomUUID().toString(),
+                                                x = (selOnPage.x + 0.03f).coerceIn(0f, (1f - selOnPage.w).coerceAtLeast(0f)),
+                                                y = (selOnPage.y + 0.03f).coerceIn(0f, (1f - selOnPage.h).coerceAtLeast(0f))
+                                            )
+                                            elements = elements + dup
+                                            selectedElementId = dup.id
+                                        },
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .testTag("fill_sign_duplicate_selected")
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Duplicate", maxLines = 1, softWrap = false)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            pushUndoSnapshot()
+                                            elements = elements.filterNot { it.id == selOnPage.id }
+                                            selectedElementId = null
+                                        },
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("fill_sign_delete_selected")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1079,13 +1408,30 @@ fun FillAndSignScreen(
                         if (clean.isNotEmpty()) {
                             if (editing != null) {
                                 pushUndoSnapshot()
+                                val (pWPt, pHPt) = currentPageSizePt
                                 elements = elements.map { el ->
                                     if (el.id == editing.id) {
                                         val updatedKind = when (el.kind) {
                                             is FillSignElementKind.DateText -> FillSignElementKind.DateText(clean)
                                             else -> FillSignElementKind.Text(clean, isBold)
                                         }
-                                        el.copy(colorHex = chosenColor, kind = updatedKind)
+                                        val boldFlag = (updatedKind as? FillSignElementKind.Text)?.bold ?: false
+                                        val (mw, mh) = measureTextElementSizeNormalized(
+                                            text = clean,
+                                            bold = boldFlag,
+                                            fontSizePt = el.fontSizePt,
+                                            pageWPt = pWPt,
+                                            pageHPt = pHPt,
+                                            customTypeface = typefaceFor(clean)
+                                        )
+                                        el.copy(
+                                            x = el.x.coerceIn(0f, (1f - mw).coerceAtLeast(0f)),
+                                            y = el.y.coerceIn(0f, (1f - mh).coerceAtLeast(0f)),
+                                            w = mw,
+                                            h = mh,
+                                            colorHex = chosenColor,
+                                            kind = updatedKind
+                                        )
                                     } else el
                                 }
                             } else {
@@ -1370,148 +1716,98 @@ private fun FillDockButton(
     }
 }
 
-@Composable
-private fun PlacedElementOverlay(
-    element: FillSignElement,
-    pageWPx: Float,
-    pageHPx: Float,
-    pageAspect: Float,
-    zoom: Float,
-    isSelected: Boolean,
-    onSelect: () -> Unit,
-    onDragStart: () -> Unit,
-    onMove: (dxNorm: Float, dyNorm: Float) -> Unit,
-    onResizeStart: () -> Unit,
-    onResize: (dwNorm: Float, dhNorm: Float) -> Unit
-) {
-    val density = LocalDensity.current
-    val xPx = element.x * pageWPx
-    val yPx = element.y * pageHPx
-    val wPx = max(element.w * pageWPx, 18f)
-    val hPx = max(element.h * pageHPx, 18f)
-    val wDp = with(density) { wPx.toDp() }
-    val hDp = with(density) { hPx.toDp() }
-    val color = remember(element.colorHex) { hexToComposeColor(element.colorHex) }
-    val primaryColor = MaterialTheme.colorScheme.primary
+private enum class FillGestureMode {
+    NONE,
+    RESIZE,
+    MOVE,
+    EMPTY_OR_PAN,
+    ARMED_TAP,
+    PINCH_TRANSFORM
+}
 
-    Box(
-        modifier = Modifier
-            .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
-            .size(wDp, hDp)
-            .pointerInput(element.id) {
-                detectTapGestures { onSelect() }
-            }
-            .pointerInput(element.id, pageWPx, pageHPx, zoom) {
-                detectDragGestures(
-                    onDragStart = {
-                        onSelect()
-                        onDragStart()
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        onMove(dragAmount.x / pageWPx, dragAmount.y / pageHPx)
+/**
+ * Pure visual renderer for a placed Fill & Sign element.
+ * Zero nested gesture modifiers — all input is handled by the single fixed page-bounds overlay.
+ * Text and Date items render via Android [StaticLayout] + [TextPaint] matching PDF export 1:1.
+ */
+@Composable
+private fun FillSignElementVisual(
+    element: FillSignElement,
+    pageHPx: Float,
+    pageHPt: Float,
+    customTypeface: Typeface?
+) {
+    val color = remember(element.colorHex) { hexToComposeColor(element.colorHex) }
+    val androidColor = remember(element.colorHex) { parseColorHexSafe(element.colorHex) }
+
+    when (val k = element.kind) {
+        is FillSignElementKind.Signature -> {
+            SignaturePreviewCanvas(
+                signature = k.saved.copy(colorHex = element.colorHex),
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        is FillSignElementKind.Mark -> {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val sw = (size.minDimension * 0.14f).coerceIn(2f, 10f)
+                val st = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                when (k.kind) {
+                    "check" -> {
+                        val p = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(size.width * 0.18f, size.height * 0.54f)
+                            lineTo(size.width * 0.42f, size.height * 0.78f)
+                            lineTo(size.width * 0.84f, size.height * 0.22f)
+                        }
+                        drawPath(p, color = color, style = st)
                     }
-                )
-            }
-    ) {
-        // Element content
-        when (val k = element.kind) {
-            is FillSignElementKind.Signature -> {
-                SignaturePreviewCanvas(
-                    signature = k.saved.copy(colorHex = element.colorHex),
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            is FillSignElementKind.Mark -> {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val sw = (size.minDimension * 0.14f).coerceIn(2f, 10f)
-                    val st = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    when (k.kind) {
-                        "check" -> {
-                            val p = androidx.compose.ui.graphics.Path().apply {
-                                moveTo(size.width * 0.18f, size.height * 0.54f)
-                                lineTo(size.width * 0.42f, size.height * 0.78f)
-                                lineTo(size.width * 0.84f, size.height * 0.22f)
-                            }
-                            drawPath(p, color = color, style = st)
-                        }
-                        "cross" -> {
-                            drawLine(color, Offset(size.width * 0.2f, size.height * 0.2f), Offset(size.width * 0.8f, size.height * 0.8f), sw, StrokeCap.Round)
-                            drawLine(color, Offset(size.width * 0.8f, size.height * 0.2f), Offset(size.width * 0.2f, size.height * 0.8f), sw, StrokeCap.Round)
-                        }
-                        "dot" -> {
-                            drawCircle(color = color, radius = size.minDimension * 0.30f)
-                        }
-                        "circle" -> {
-                            drawCircle(color = color, radius = size.minDimension * 0.36f, style = st)
-                        }
+                    "cross" -> {
+                        drawLine(color, Offset(size.width * 0.2f, size.height * 0.2f), Offset(size.width * 0.8f, size.height * 0.8f), sw, StrokeCap.Round)
+                        drawLine(color, Offset(size.width * 0.8f, size.height * 0.2f), Offset(size.width * 0.2f, size.height * 0.8f), sw, StrokeCap.Round)
                     }
-                }
-            }
-            is FillSignElementKind.Text -> {
-                val lines = k.text.split('\n').size.coerceAtLeast(1)
-                val fontSp = with(density) { (hPx / lines * 0.70f).toSp() }
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                    Text(
-                        text = k.text,
-                        color = color,
-                        fontWeight = if (k.bold) FontWeight.Bold else FontWeight.Normal,
-                        fontSize = fontSp,
-                        lineHeight = fontSp * 1.15f
-                    )
-                }
-            }
-            is FillSignElementKind.DateText -> {
-                val fontSp = with(density) { (hPx * 0.68f).toSp() }
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                    Text(
-                        text = k.text,
-                        color = color,
-                        fontSize = fontSp,
-                        maxLines = 1
-                    )
+                    "dot" -> {
+                        drawCircle(color = color, radius = size.minDimension * 0.30f)
+                    }
+                    "circle" -> {
+                        drawCircle(color = color, radius = size.minDimension * 0.36f, style = st)
+                    }
                 }
             }
         }
-
-        // Dashed forest-green selection border + bottom-right resize handle
-        if (isSelected) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawRect(
-                    color = primaryColor,
-                    topLeft = Offset.Zero,
-                    size = Size(size.width, size.height),
-                    style = Stroke(
-                        width = 1.6.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                    )
-                )
+        is FillSignElementKind.Text, is FillSignElementKind.DateText -> {
+            val text = when (k) {
+                is FillSignElementKind.Text -> k.text
+                is FillSignElementKind.DateText -> k.text
+                else -> ""
             }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 12.dp, y = 12.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(primaryColor)
-                    .border(2.dp, Color.White, CircleShape)
-                    .pointerInput(element.id, pageWPx, pageHPx, pageAspect) {
-                        detectDragGestures(
-                            onDragStart = { onResizeStart() },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                onResize(dragAmount.x / pageWPx, dragAmount.y / pageHPx)
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.OpenWith,
-                    contentDescription = "Resize",
-                    tint = Color.White,
-                    modifier = Modifier.size(14.dp)
-                )
+            val isBold = (k as? FillSignElementKind.Text)?.bold ?: false
+            val ptToPx = pageHPx / pageHPt.coerceAtLeast(1f)
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+                    typeface = if (customTypeface != null) {
+                        Typeface.create(customTypeface, if (isBold) Typeface.BOLD else Typeface.NORMAL)
+                    } else {
+                        Typeface.create(Typeface.DEFAULT, if (isBold) Typeface.BOLD else Typeface.NORMAL)
+                    }
+                    textSize = (element.fontSizePt * ptToPx).coerceAtLeast(4f)
+                    this.color = androidColor
+                }
+                val lines = text.ifEmpty { " " }.split('\n')
+                val widestLine = lines.maxOfOrNull { paint.measureText(it) } ?: 16f
+                val layoutW = ceil(widestLine).toInt().coerceAtLeast(8)
+                val layout = StaticLayout.Builder
+                    .obtain(text.ifEmpty { " " }, 0, text.ifEmpty { " " }.length, paint, layoutW)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setIncludePad(true)
+                    .build()
+
+                val padX = 4f * ptToPx
+                val padY = 3f * ptToPx
+                val nc = drawContext.canvas.nativeCanvas
+                nc.save()
+                nc.translate(padX, padY)
+                layout.draw(nc)
+                nc.restore()
             }
         }
     }

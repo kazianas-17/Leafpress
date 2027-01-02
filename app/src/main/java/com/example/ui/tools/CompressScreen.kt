@@ -193,16 +193,22 @@ fun CompressScreen(
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
+                                val hasReduction = uiState.compressOutputBytes < uiState.compressOriginalBytes
                                 Text(
-                                    text = "Compression Complete",
+                                    text = if (hasReduction) "Compression Complete" else "Already Optimized",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
                             val beforeStr = Formatter.formatShortFileSize(context, uiState.compressOriginalBytes)
                             val afterStr = Formatter.formatShortFileSize(context, uiState.compressOutputBytes)
+                            val summaryText = if (uiState.compressOutputBytes < uiState.compressOriginalBytes) {
+                                "$beforeStr → $afterStr (${uiState.compressSavedPercent}% smaller)"
+                            } else {
+                                "Already optimized ($beforeStr — no further lossless reduction possible)"
+                            }
                             Text(
-                                text = "$beforeStr → $afterStr (${uiState.compressSavedPercent}% smaller)",
+                                text = summaryText,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
